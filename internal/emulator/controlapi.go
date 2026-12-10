@@ -133,6 +133,10 @@ func (s *Service) registerControlRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/health", s.ctlHealth)
 	mux.HandleFunc("/api/v1/status", s.ctlStatus)
 	mux.HandleFunc("/api/v1/reset", s.ctlReset)
+	mux.HandleFunc("/api/v1/fidelity", s.ctlFidelity)
+	mux.HandleFunc("/api/v1/inline-queries/send", s.ctlSendInlineQuery)
+	mux.HandleFunc("/api/v1/webapp/init-data", s.ctlSignWebAppInitData)
+	mux.HandleFunc("/api/v1/messages/age", s.ctlAgeMessage)
 
 	mux.HandleFunc("/api/v1/projects", s.ctlProjects)
 	mux.HandleFunc("/api/v1/projects/", s.ctlProjectByID)
@@ -182,6 +186,173 @@ func (s *Service) registerControlRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/scenarios", s.ctlScenarios)
 	mux.HandleFunc("/api/v1/scenarios/run", s.ctlScenarioRun)
 	mux.HandleFunc("/api/v1/test-runs", s.ctlTestRuns)
+}
+
+func (s *Service) ctlFidelity(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{"fidelity": s.Fidelity()})
+	case http.MethodPost, http.MethodPut:
+		var body struct {
+			Preset                        string `json:"preset"` // "strict" or "default"
+			ParseModeStrict               *bool  `json:"parse_mode_strict"`
+			EnforceLimits                 *bool  `json:"enforce_limits"`
+			EnforceInitiateRule           *bool  `json:"enforce_initiate_rule"`
+			Enforce48hDeleteWindow        *bool  `json:"enforce_48h_delete_window"`
+			EnforceAllowedUpdatesDefaults *bool  `json:"enforce_allowed_updates_defaults"`
+			EnforceConcurrentPollerLock   *bool  `json:"enforce_concurrent_poller_lock"`
+			EnforceCallbackTTL            *bool  `json:"enforce_callback_ttl"`
+			CallbackTTLSeconds            *int   `json:"callback_ttl_seconds"`
+			EnforceReplyTargetExists      *bool  `json:"enforce_reply_target_exists"`
+			EnforceEditOwnershipAndType   *bool  `json:"enforce_edit_ownership_and_type"`
+			EnforcePerBotFileID           *bool  `json:"enforce_per_bot_file_id"`
+			EnforceRateLimits             *bool  `json:"enforce_rate_limits"`
+			Realistic64BitIDs             *bool  `json:"realistic_64bit_ids"`
+			LocalBotAPIServerMode         *bool  `json:"local_bot_api_server_mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid JSON")
+			return
+		}
+		cfg := s.Fidelity()
+		switch strings.ToLower(body.Preset) {
+		case "strict":
+			cfg = StrictTelegramFidelityConfig()
+		case "default":
+			cfg = DefaultFidelityConfig()
+		}
+		if body.ParseModeStrict != nil {
+			cfg.ParseModeStrict = *body.ParseModeStrict
+		}
+		if body.EnforceLimits != nil {
+			cfg.EnforceLimits = *body.EnforceLimits
+		}
+		if body.EnforceInitiateRule != nil {
+			cfg.EnforceInitiateRule = *body.EnforceInitiateRule
+		}
+		if body.Enforce48hDeleteWindow != nil {
+			cfg.Enforce48hDeleteWindow = *body.Enforce48hDeleteWindow
+		}
+		if body.EnforceAllowedUpdatesDefaults != nil {
+			cfg.EnforceAllowedUpdatesDefaults = *body.EnforceAllowedUpdatesDefaults
+		}
+		if body.EnforceConcurrentPollerLock != nil {
+			cfg.EnforceConcurrentPollerLock = *body.EnforceConcurrentPollerLock
+		}
+		if body.EnforceCallbackTTL != nil {
+			cfg.EnforceCallbackTTL = *body.EnforceCallbackTTL
+		}
+		if body.CallbackTTLSeconds != nil {
+			cfg.CallbackTTLSeconds = *body.CallbackTTLSeconds
+		}
+		if body.EnforceReplyTargetExists != nil {
+			cfg.EnforceReplyTargetExists = *body.EnforceReplyTargetExists
+		}
+		if body.EnforceEditOwnershipAndType != nil {
+			cfg.EnforceEditOwnershipAndType = *body.EnforceEditOwnershipAndType
+		}
+		if body.EnforcePerBotFileID != nil {
+			cfg.EnforcePerBotFileID = *body.EnforcePerBotFileID
+		}
+		if body.EnforceRateLimits != nil {
+			cfg.EnforceRateLimits = *body.EnforceRateLimits
+		}
+		if body.Realistic64BitIDs != nil {
+			cfg.Realistic64BitIDs = *body.Realistic64BitIDs
+		}
+		if body.LocalBotAPIServerMode != nil {
+			cfg.LocalBotAPIServerMode = *body.LocalBotAPIServerMode
+		}
+		s.SetFidelity(cfg)
+		writeJSON(w, http.StatusOK, map[string]any{"fidelity": s.Fidelity()})
+	default:
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+	}
+}
+
+func (s *Service) ctlSendInlineQuery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		BotID    int64  `json:"bot_id"`
+		UserID   int64  `json:"user_id"`
+		Query    string `json:"query"`
+		Offset   string `json:"offset"`
+		ChatType string `json:"chat_type"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	rec, err := s.SendInlineQuery(r.Context(), req.BotID, req.UserID, req.Query, req.Offset, req.ChatType)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, rec)
+}
+
+func (s *Service) ctlAgeMessage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		ChatID    int64 `json:"chat_id"`
+		MessageID int64 `json:"message_id"`
+		HoursAgo  int   `json:"hours_ago"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ChatID == 0 || req.MessageID == 0 {
+		writeErr(w, http.StatusBadRequest, "chat_id and message_id are required")
+		return
+	}
+	if req.HoursAgo <= 0 {
+		req.HoursAgo = 49
+	}
+	ts := time.Now().UTC().Add(-time.Duration(req.HoursAgo) * time.Hour)
+	if err := s.Store.AgeMessage(r.Context(), req.ChatID, req.MessageID, ts); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"aged": true, "created_at": ts})
+}
+
+func (s *Service) ctlSignWebAppInitData(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var req struct {
+		BotID      int64  `json:"bot_id"`
+		UserID     int64  `json:"user_id"`
+		StartParam string `json:"start_param"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	bot, err := s.Store.GetBotByID(r.Context(), req.BotID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "bot not found")
+		return
+	}
+	user, err := s.Store.GetUserByID(r.Context(), req.UserID)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	params := map[string]string{
+		"auth_date": strconv.FormatInt(time.Now().Unix(), 10),
+		"query_id":  fmt.Sprintf("AAH_%d", time.Now().UnixNano()%1000000),
+		"user":      telegram.MustMarshalJSON(UserToTelegramUser(user)),
+	}
+	if req.StartParam != "" {
+		params["start_param"] = req.StartParam
+	}
+	initData := telegram.SignWebAppInitData(bot.Token, params)
+	writeJSON(w, http.StatusOK, map[string]any{"init_data": initData})
 }
 
 func (s *Service) ctlHealth(w http.ResponseWriter, _ *http.Request) {
@@ -466,6 +637,11 @@ func (s *Service) ctlUsers(w http.ResponseWriter, r *http.Request) {
 				u.FirstName = "Test User"
 			}
 		}
+		if u.ID == 0 && s.Fidelity().Realistic64BitIDs {
+			if id64, err := s.Store.NextRealistic64BitUserID(r.Context()); err == nil {
+				u.ID = id64
+			}
+		}
 		if err := s.Store.CreateUser(r.Context(), &u); err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
@@ -499,19 +675,21 @@ func (s *Service) ctlUserByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Username     *string `json:"username"`
-			FirstName    *string `json:"first_name"`
-			LastName     *string `json:"last_name"`
-			LanguageCode *string `json:"language_code"`
-			IsPremium    *bool   `json:"is_premium"`
-			IsBanned     *bool   `json:"is_banned"`
-			StarBalance  *int    `json:"star_balance"`
-			Tags         *string `json:"tags"`
+			Username      *string `json:"username"`
+			FirstName     *string `json:"first_name"`
+			LastName      *string `json:"last_name"`
+			LanguageCode  *string `json:"language_code"`
+			IsPremium     *bool   `json:"is_premium"`
+			IsBanned      *bool   `json:"is_banned"`
+			IsDeactivated *bool   `json:"is_deactivated"`
+			StarBalance   *int    `json:"star_balance"`
+			Tags          *string `json:"tags"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeErr(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
+		wasBanned := u.IsBanned
 		if req.Username != nil {
 			u.Username = *req.Username
 		}
@@ -530,6 +708,9 @@ func (s *Service) ctlUserByID(w http.ResponseWriter, r *http.Request) {
 		if req.IsBanned != nil {
 			u.IsBanned = *req.IsBanned
 		}
+		if req.IsDeactivated != nil {
+			u.IsDeactivated = *req.IsDeactivated
+		}
 		if req.StarBalance != nil {
 			u.StarBalance = *req.StarBalance
 		}
@@ -539,6 +720,23 @@ func (s *Service) ctlUserByID(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.UpdateUser(r.Context(), u); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		// Real Telegram behavior: when a user blocks/unblocks the bot, emit my_chat_member!
+		if req.IsBanned != nil && *req.IsBanned != wasBanned {
+			if privChat, cerr := s.Store.GetChatByID(r.Context(), u.ID); cerr == nil {
+				oldStatus, newStatus := "member", "kicked"
+				if !*req.IsBanned {
+					oldStatus, newStatus = "kicked", "member"
+				}
+				bots, _ := s.Store.ListBots(r.Context(), u.ProjectID)
+				for i := range bots {
+					b := &bots[i]
+					s.EmitChatMemberEvent(r.Context(), u.ProjectID, privChat, u,
+						&storage.ChatMemberRecord{ChatID: privChat.ID, UserID: b.ID, Status: oldStatus},
+						&storage.ChatMemberRecord{ChatID: privChat.ID, UserID: b.ID, Status: newStatus},
+					)
+				}
+			}
 		}
 		writeJSON(w, http.StatusOK, u)
 	case http.MethodDelete:
@@ -567,6 +765,7 @@ func (s *Service) ctlChats(w http.ResponseWriter, r *http.Request) {
 			Title       string `json:"title"`
 			Username    string `json:"username"`
 			Description string `json:"description"`
+			IsForum     bool   `json:"is_forum"`
 			OwnerUserID int64  `json:"owner_user_id"`
 			BotID       int64  `json:"bot_id"`
 			BotIsAdmin  bool   `json:"bot_is_admin"`
@@ -588,6 +787,7 @@ func (s *Service) ctlChats(w http.ResponseWriter, r *http.Request) {
 			Title:           req.Title,
 			Username:        strings.TrimPrefix(req.Username, "@"),
 			Description:     req.Description,
+			IsForum:         req.IsForum,
 			PermissionsJSON: telegram.MustMarshalJSON(telegram.DefaultChatPermissions()),
 		}
 		if err := s.Store.CreateChat(r.Context(), c); err != nil {
@@ -639,7 +839,21 @@ func (s *Service) ctlChatSubroutes(w http.ResponseWriter, r *http.Request) {
 
 	if len(parts) == 1 {
 		members, _ := s.Store.ListChatMembers(r.Context(), chatID)
-		writeJSON(w, http.StatusOK, map[string]any{"chat": chat, "members": members})
+		topics, _ := s.Store.ListForumTopics(r.Context(), chatID)
+		writeJSON(w, http.StatusOK, map[string]any{"chat": chat, "members": members, "topics": topics})
+		return
+	}
+
+	if parts[1] == "migrate" && r.Method == http.MethodPost {
+		newChat, err := s.MigrateGroupToSupergroup(r.Context(), chatID)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"old_chat_id": chatID,
+			"new_chat":    newChat,
+		})
 		return
 	}
 

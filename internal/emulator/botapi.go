@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/zarya8096-max/nero-sandbox/internal/events"
@@ -434,6 +435,9 @@ func (s *Service) handleBotAPI(w http.ResponseWriter, r *http.Request) {
 	}
 
 	status, resp := s.dispatchBotMethod(r.Context(), bot, method, params)
+	if status == http.StatusTooManyRequests && resp.Parameters != nil && resp.Parameters.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(resp.Parameters.RetryAfter))
+	}
 	b := writeTGJSON(w, status, resp)
 
 	s.Inspector.Record(r.Context(), inspector.RecordEntry{
@@ -591,24 +595,49 @@ func (s *Service) dispatchBotMethod(ctx context.Context, bot *storage.BotRecord,
 	case "getmystarbalance":
 		return 200, telegram.OK(telegram.StarAmount{Amount: bot.StarBalance})
 
+	case "answerinlinequery":
+		return s.apiAnswerInlineQuery(ctx, bot, p)
+	case "setmessagereaction":
+		return s.apiSetMessageReaction(ctx, bot, p)
+	case "createforumtopic":
+		return s.apiCreateForumTopic(ctx, bot, p)
+	case "closeforumtopic":
+		return s.apiSetForumTopicClosed(ctx, bot, p, true)
+	case "reopenforumtopic":
+		return s.apiSetForumTopicClosed(ctx, bot, p, false)
+	case "sendmessagedraft":
+		return s.apiSendMessageDraft(ctx, bot, p)
+
 	default:
 		return 404, telegram.Err(404, fmt.Sprintf("Not Found: method %q is not implemented in Nero Sandbox (see docs/API_COMPATIBILITY.md)", method))
 	}
 }
 
 func (s *Service) resolveChat(ctx context.Context, projectID string, p *apiRequestParams, key string) (*storage.ChatRecord, int, *telegram.APIResponse) {
+	checkMigrated := func(c *storage.ChatRecord) (*storage.ChatRecord, int, *telegram.APIResponse) {
+		if c.MigratedToChatID != 0 {
+			resp := telegram.ErrWithMigrate("Bad Request: group chat was upgraded to a supergroup chat", c.MigratedToChatID)
+			return nil, 400, &resp
+		}
+		return c, 0, nil
+	}
 	if id, ok := p.getInt64(key); ok && id != 0 {
 		chat, err := s.Store.GetChatByID(ctx, id)
 		if err == nil {
-			return chat, 0, nil
+			return checkMigrated(chat)
 		}
 		// Auto-provision private chat if a known user ID is targeted
 		if id > 0 {
 			if u, uerr := s.Store.GetUserByID(ctx, id); uerr == nil {
 				_ = s.EnsurePrivateChat(ctx, projectID, u)
 				if chat, cerr := s.Store.GetChatByID(ctx, id); cerr == nil {
-					return chat, 0, nil
+					return checkMigrated(chat)
 				}
+			}
+			// Check if target is another bot -> authentic 403 bots can't send messages to bots
+			if _, berr := s.Store.GetBotByID(ctx, id); berr == nil {
+				resp := telegram.Err(403, "Forbidden: bots can't send messages to bots")
+				return nil, 403, &resp
 			}
 		}
 		resp := telegram.Err(400, "Bad Request: chat not found")
@@ -617,7 +646,7 @@ func (s *Service) resolveChat(ctx context.Context, projectID string, p *apiReque
 	if uname := p.getString(key); uname != "" {
 		chat, err := s.Store.GetChatByUsername(ctx, projectID, uname)
 		if err == nil {
-			return chat, 0, nil
+			return checkMigrated(chat)
 		}
 		resp := telegram.Err(400, "Bad Request: chat not found")
 		return nil, 400, &resp
@@ -626,10 +655,38 @@ func (s *Service) resolveChat(ctx context.Context, projectID string, p *apiReque
 	return nil, 400, &resp
 }
 
+// checkBotSendGuards enforces permissions, initiate-conversation rule, and real Telegram rate limits.
+func (s *Service) checkBotSendGuards(ctx context.Context, bot *storage.BotRecord, chat *storage.ChatRecord) (int, *telegram.APIResponse) {
+	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionSendMessage); err != nil {
+		code := permissionStatus(err)
+		r := telegram.Err(code, err.Error())
+		return code, &r
+	}
+	fid := s.Fidelity()
+	if fid.EnforceInitiateRule && chat.Type == "private" {
+		started, err := s.Store.HasBotUserStarted(ctx, bot.ID, chat.ID)
+		if err == nil && !started {
+			r := telegram.Err(403, "Forbidden: bot can't initiate conversation with a user")
+			return 403, &r
+		}
+	}
+	if ok, retry, reason := s.RateLimiter.Allow(bot.ID, chat.ID, chat.Type); !ok {
+		r := telegram.ErrWithRetry(429, reason, retry)
+		return 429, &r
+	}
+	return 0, nil
+}
+
 func (s *Service) apiGetUpdates(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
 	if bot.WebhookURL != "" {
 		return 409, telegram.Err(409, "Conflict: can't use getUpdates method while webhook is active; use deleteWebhook to delete the webhook first")
 	}
+
+	acquired, releasePoller := s.tryAcquirePoller(bot.ID)
+	if !acquired {
+		return 409, telegram.Err(409, "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running")
+	}
+	defer releasePoller()
 
 	offset, hasOffset := p.getInt64("offset")
 	limit, hasLimit := p.getInt("limit")
@@ -644,8 +701,23 @@ func (s *Service) apiGetUpdates(ctx context.Context, bot *storage.BotRecord, p *
 		timeoutSec = 60
 	}
 
+	// Real Telegram allowed_updates semantics:
+	// - If provided: persists for subsequent getUpdates calls ([] resets to defaults).
+	// - If omitted: retains previously set allowed_updates.
+	// - By default (when empty), chat_member / message_reaction / message_reaction_count are EXCLUDED!
 	var allowed []string
-	_ = p.decodeJSONField("allowed_updates", &allowed)
+	if _, explicitlyProvided := p.values["allowed_updates"]; explicitlyProvided {
+		_ = p.decodeJSONField("allowed_updates", &allowed)
+		if len(allowed) == 0 {
+			bot.PollingAllowedJSON = ""
+		} else {
+			bot.PollingAllowedJSON = telegram.MustMarshalJSON(allowed)
+		}
+		_ = s.Store.UpdateBot(ctx, bot)
+	} else if bot.PollingAllowedJSON != "" {
+		_ = json.Unmarshal([]byte(bot.PollingAllowedJSON), &allowed)
+	}
+	enforceDefaults := s.Fidelity().EnforceAllowedUpdatesDefaults
 
 	if hasOffset && offset > 0 {
 		_ = s.Store.AcknowledgeUpdatesBefore(ctx, bot.ID, offset)
@@ -658,6 +730,9 @@ func (s *Service) apiGetUpdates(ctx context.Context, bot *storage.BotRecord, p *
 		}
 		out := make([]telegram.Update, 0, len(recs))
 		for _, rec := range recs {
+			if len(allowed) == 0 && enforceDefaults && DefaultExcludedUpdates[rec.UpdateType] {
+				continue
+			}
 			var u telegram.Update
 			if err := json.Unmarshal([]byte(rec.PayloadJSON), &u); err == nil {
 				out = append(out, u)
@@ -762,25 +837,49 @@ func parseReplyMarkup(p *apiRequestParams) (*telegram.InlineKeyboardMarkup, stri
 	return nil, rawStr
 }
 
-func (s *Service) attachReplyTo(ctx context.Context, chatID int64, p *apiRequestParams, tm *telegram.Message) {
+func (s *Service) attachReplyTo(ctx context.Context, chatID int64, p *apiRequestParams, tm *telegram.Message) error {
 	replyID, ok := p.getInt64("reply_to_message_id")
+	allowWithoutReply := p.getBool("allow_sending_without_reply")
 	if !ok {
 		var rp struct {
-			MessageID int64 `json:"message_id"`
+			MessageID                int64 `json:"message_id"`
+			AllowSendingWithoutReply bool  `json:"allow_sending_without_reply"`
 		}
 		if p.decodeJSONField("reply_parameters", &rp) == nil && rp.MessageID > 0 {
 			replyID = rp.MessageID
+			allowWithoutReply = rp.AllowSendingWithoutReply
 			ok = true
 		}
 	}
 	if ok && replyID > 0 {
-		if ref, err := s.Store.GetMessage(ctx, chatID, replyID); err == nil {
-			var refTM telegram.Message
-			if json.Unmarshal([]byte(ref.PayloadJSON), &refTM) == nil {
-				tm.ReplyToMessage = &refTM
+		ref, err := s.Store.GetMessage(ctx, chatID, replyID)
+		if err != nil || ref.Deleted {
+			if s.Fidelity().EnforceReplyTargetExists && !allowWithoutReply {
+				return fmt.Errorf("Bad Request: message to be replied not found")
 			}
+			return nil
+		}
+		var refTM telegram.Message
+		if json.Unmarshal([]byte(ref.PayloadJSON), &refTM) == nil {
+			tm.ReplyToMessage = &refTM
 		}
 	}
+	return nil
+}
+
+func (s *Service) parseAndValidateText(raw string, p *apiRequestParams, entitiesField string) (string, []telegram.MessageEntity, error) {
+	var manualEnts []telegram.MessageEntity
+	if _, hasManual := p.values[entitiesField]; hasManual {
+		if err := p.decodeJSONField(entitiesField, &manualEnts); err != nil {
+			return "", nil, fmt.Errorf("Bad Request: can't parse %s JSON", entitiesField)
+		}
+		return raw, manualEnts, nil
+	}
+	parseMode := p.getString("parse_mode")
+	if parseMode != "" && s.Fidelity().ParseModeStrict {
+		return telegram.ParseFormattedText(raw, parseMode)
+	}
+	return raw, telegram.ExtractEntities(raw), nil
 }
 
 func (s *Service) apiSendMessage(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
@@ -788,24 +887,39 @@ func (s *Service) apiSendMessage(ctx context.Context, bot *storage.BotRecord, p 
 	if errResp != nil {
 		return code, *errResp
 	}
-	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionSendMessage); err != nil {
-		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
+	if code, errResp := s.checkBotSendGuards(ctx, bot, chat); errResp != nil {
+		return code, *errResp
 	}
-	text := p.getString("text")
-	if text == "" {
+	rawText := p.getString("text")
+	if rawText == "" {
 		return 400, telegram.Err(400, "Bad Request: message text is empty")
 	}
-	if len(text) > 4096 {
+	text, ents, err := s.parseAndValidateText(rawText, p, "entities")
+	if err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
+	if utf8.RuneCountInString(text) > telegram.MaxMessageChars {
 		return 400, telegram.Err(400, "Bad Request: message is too long")
 	}
 
 	ikm, rawMarkup := parseReplyMarkup(p)
-	tm := telegram.Message{
-		Text:        text,
-		Entities:    telegram.ExtractEntities(text),
-		ReplyMarkup: ikm,
+	if s.Fidelity().EnforceLimits {
+		if err := telegram.ValidateInlineKeyboard(ikm); err != nil {
+			return 400, telegram.Err(400, err.Error())
+		}
 	}
-	s.attachReplyTo(ctx, chat.ID, p, &tm)
+
+	threadID, _ := p.getInt64("message_thread_id")
+	tm := telegram.Message{
+		MessageThreadID: threadID,
+		IsTopicMessage:  threadID > 0,
+		Text:            text,
+		Entities:        ents,
+		ReplyMarkup:     ikm,
+	}
+	if err := s.attachReplyTo(ctx, chat.ID, p, &tm); err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
 
 	saved, err := s.persistBotMessage(ctx, bot, chat, tm, "", "", rawMarkup)
 	if err != nil {
@@ -819,27 +933,50 @@ func (s *Service) apiEditMessageText(ctx context.Context, bot *storage.BotRecord
 	if errResp != nil {
 		return code, *errResp
 	}
+	if ok, retry, reason := s.RateLimiter.Allow(bot.ID, chat.ID, chat.Type); !ok {
+		return 429, telegram.ErrWithRetry(429, reason, retry)
+	}
 	msgID, ok := p.getInt64("message_id")
 	if !ok {
 		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
-	text := p.getString("text")
-	if text == "" {
+	rawText := p.getString("text")
+	if rawText == "" {
 		return 400, telegram.Err(400, "Bad Request: message text is empty")
+	}
+	text, ents, err := s.parseAndValidateText(rawText, p, "entities")
+	if err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
+	if utf8.RuneCountInString(text) > telegram.MaxMessageChars {
+		return 400, telegram.Err(400, "Bad Request: message is too long")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
 	if err != nil || rec.Deleted {
 		return 400, telegram.Err(400, "Bad Request: message to edit not found")
 	}
+	if s.Fidelity().EnforceEditOwnershipAndType {
+		if !rec.IsFromBot || rec.BotID != bot.ID {
+			return 400, telegram.Err(400, "Bad Request: message can't be edited")
+		}
+		if rec.MediaType != "" && rec.Text == "" {
+			return 400, telegram.Err(400, "Bad Request: there is no text in the message to edit")
+		}
+	}
 	var tm telegram.Message
 	_ = json.Unmarshal([]byte(rec.PayloadJSON), &tm)
 	ikm, rawMarkup := parseReplyMarkup(p)
+	if s.Fidelity().EnforceLimits {
+		if err := telegram.ValidateInlineKeyboard(ikm); err != nil {
+			return 400, telegram.Err(400, err.Error())
+		}
+	}
 
 	if tm.Text == text && (rawMarkup == "" || rawMarkup == rec.ReplyMarkupJSON) {
 		return 400, telegram.Err(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message")
 	}
 	tm.Text = text
-	tm.Entities = telegram.ExtractEntities(text)
+	tm.Entities = ents
 	tm.EditDate = time.Now().Unix()
 	if rawMarkup != "" {
 		tm.ReplyMarkup = ikm
@@ -868,13 +1005,29 @@ func (s *Service) apiEditMessageCaption(ctx context.Context, bot *storage.BotRec
 	if err != nil || rec.Deleted {
 		return 400, telegram.Err(400, "Bad Request: message to edit not found")
 	}
+	if s.Fidelity().EnforceEditOwnershipAndType && (!rec.IsFromBot || rec.BotID != bot.ID) {
+		return 400, telegram.Err(400, "Bad Request: message can't be edited")
+	}
 	var tm telegram.Message
 	_ = json.Unmarshal([]byte(rec.PayloadJSON), &tm)
-	caption := p.getString("caption")
+	caption, capEnts, err := s.parseAndValidateText(p.getString("caption"), p, "caption_entities")
+	if err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
+	if s.Fidelity().EnforceLimits {
+		if err := telegram.ValidateCaption(caption); err != nil {
+			return 400, telegram.Err(400, err.Error())
+		}
+	}
 	ikm, rawMarkup := parseReplyMarkup(p)
+	if s.Fidelity().EnforceLimits {
+		if err := telegram.ValidateInlineKeyboard(ikm); err != nil {
+			return 400, telegram.Err(400, err.Error())
+		}
+	}
 
 	tm.Caption = caption
-	tm.CaptionEntities = telegram.ExtractEntities(caption)
+	tm.CaptionEntities = capEnts
 	tm.EditDate = time.Now().Unix()
 	if rawMarkup != "" {
 		tm.ReplyMarkup = ikm
@@ -926,6 +1079,10 @@ func (s *Service) apiDeleteMessage(ctx context.Context, bot *storage.BotRecord, 
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
 	if err != nil || rec.Deleted {
 		return 400, telegram.Err(400, "Bad Request: message to delete not found")
+	}
+	// Real Telegram 48-hour deletion window check
+	if s.Fidelity().Enforce48hDeleteWindow && time.Since(rec.CreatedAt) > 48*time.Hour {
+		return 400, telegram.Err(400, "Bad Request: message can't be deleted for everyone (older than 48 hours)")
 	}
 	// Bots can always delete their own messages; deleting other users' messages in groups requires permission
 	if !rec.IsFromBot && chat.Type != "private" {
@@ -1026,8 +1183,22 @@ func (s *Service) apiAnswerCallbackQuery(ctx context.Context, bot *storage.BotRe
 		return 400, telegram.Err(400, "Bad Request: callback_query_id is required")
 	}
 	text := p.getString("text")
+	if s.Fidelity().EnforceLimits && utf8.RuneCountInString(text) > telegram.MaxCallbackAnswerChar {
+		return 400, telegram.Err(400, "Bad Request: MESSAGE_TOO_LONG (callback answer text max 200 chars)")
+	}
 	showAlert := p.getBool("show_alert")
 	urlStr := p.getString("url")
+
+	cbRec, err := s.Store.GetCallbackQuery(ctx, cbID)
+	if err != nil {
+		return 400, telegram.Err(400, "Bad Request: query is too old and response timeout expired or query ID is invalid")
+	}
+	fid := s.Fidelity()
+	if fid.EnforceCallbackTTL {
+		if cbRec.Answered || time.Since(cbRec.CreatedAt) > time.Duration(fid.CallbackTTLSeconds)*time.Second {
+			return 400, telegram.Err(400, "Bad Request: query is too old and response timeout expired or query ID is invalid")
+		}
+	}
 
 	if err := s.Store.AnswerCallbackQuery(ctx, cbID, text, showAlert, urlStr); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1045,7 +1216,16 @@ func (s *Service) apiAnswerCallbackQuery(ctx context.Context, bot *storage.BotRe
 }
 
 func (s *Service) resolveOrStoreMediaFile(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams, field string) (*storage.FileRecord, error) {
+	fid := s.Fidelity()
 	if fh, ok := p.files[field]; ok {
+		if fid.EnforceLimits && !fid.LocalBotAPIServerMode {
+			if field == "photo" && fh.Size > telegram.MaxPhotoUploadBytes {
+				return nil, security.ErrFileTooLarge
+			}
+			if fh.Size > telegram.MaxFileUploadBytes {
+				return nil, security.ErrFileTooLarge
+			}
+		}
 		f, err := fh.Open()
 		if err != nil {
 			return nil, err
@@ -1057,8 +1237,11 @@ func (s *Service) resolveOrStoreMediaFile(ctx context.Context, bot *storage.BotR
 	if val == "" {
 		return nil, fmt.Errorf("missing %s parameter", field)
 	}
-	// Reference to an existing uploaded file_id
+	// Reference to an existing uploaded file_id (enforce per-bot file_id isolation!)
 	if existing, err := s.Store.GetFile(ctx, val); err == nil {
+		if fid.EnforcePerBotFileID && existing.BotID != 0 && existing.BotID != bot.ID {
+			return nil, fmt.Errorf("wrong file identifier/HTTP URL specified (file_id belongs to a different bot)")
+		}
 		return existing, nil
 	}
 	// Synthetic local file record for string file_id/URL references (never fetches remote URLs to avoid SSRF!)
@@ -1071,8 +1254,8 @@ func (s *Service) apiSendMedia(ctx context.Context, bot *storage.BotRecord, p *a
 	if errResp != nil {
 		return code, *errResp
 	}
-	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionSendMessage); err != nil {
-		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
+	if code, errResp := s.checkBotSendGuards(ctx, bot, chat); errResp != nil {
+		return code, *errResp
 	}
 
 	fileRec, err := s.resolveOrStoreMediaFile(ctx, bot, p, mediaType)
@@ -1083,14 +1266,32 @@ func (s *Service) apiSendMedia(ctx context.Context, bot *storage.BotRecord, p *a
 		return 400, telegram.Err(400, "Bad Request: "+err.Error())
 	}
 
-	caption := p.getString("caption")
+	caption, capEnts, err := s.parseAndValidateText(p.getString("caption"), p, "caption_entities")
+	if err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
+	if s.Fidelity().EnforceLimits {
+		if err := telegram.ValidateCaption(caption); err != nil {
+			return 400, telegram.Err(400, err.Error())
+		}
+	}
 	ikm, rawMarkup := parseReplyMarkup(p)
+	if s.Fidelity().EnforceLimits {
+		if err := telegram.ValidateInlineKeyboard(ikm); err != nil {
+			return 400, telegram.Err(400, err.Error())
+		}
+	}
+	threadID, _ := p.getInt64("message_thread_id")
 	tm := telegram.Message{
+		MessageThreadID: threadID,
+		IsTopicMessage:  threadID > 0,
 		Caption:         caption,
-		CaptionEntities: telegram.ExtractEntities(caption),
+		CaptionEntities: capEnts,
 		ReplyMarkup:     ikm,
 	}
-	s.attachReplyTo(ctx, chat.ID, p, &tm)
+	if err := s.attachReplyTo(ctx, chat.ID, p, &tm); err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
 
 	switch mediaType {
 	case "photo":
@@ -1125,8 +1326,13 @@ func (s *Service) apiSendMediaGroup(ctx context.Context, bot *storage.BotRecord,
 	if errResp != nil {
 		return code, *errResp
 	}
-	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionSendMessage); err != nil {
-		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
+	if code, errResp := s.checkBotSendGuards(ctx, bot, chat); errResp != nil {
+		return code, *errResp
+	}
+	if s.Fidelity().EnforceLimits {
+		if _, hasRM := p.values["reply_markup"]; hasRM {
+			return 400, telegram.Err(400, "Bad Request: reply_markup is not supported for sendMediaGroup")
+		}
 	}
 	var items []struct {
 		Type    string `json:"type"`
@@ -1232,6 +1438,13 @@ func (s *Service) apiGetFile(ctx context.Context, bot *storage.BotRecord, p *api
 	rec, err := s.Store.GetFile(ctx, fileID)
 	if err != nil || rec.ProjectID != bot.ProjectID {
 		return 400, telegram.Err(400, "Bad Request: invalid file_id")
+	}
+	fid := s.Fidelity()
+	if fid.EnforcePerBotFileID && rec.BotID != 0 && rec.BotID != bot.ID {
+		return 400, telegram.Err(400, "Bad Request: wrong file_id (belongs to another bot)")
+	}
+	if fid.EnforceLimits && !fid.LocalBotAPIServerMode && rec.FileSize > telegram.MaxFileDownloadBytes {
+		return 400, telegram.Err(400, "Bad Request: file is too big (exceeds 20 MB Cloud Bot API download limit)")
 	}
 	return 200, telegram.OK(telegram.File{
 		FileID:       rec.FileID,
@@ -1426,6 +1639,11 @@ func (s *Service) apiSetMyCommands(ctx context.Context, bot *storage.BotRecord, 
 	if err := p.decodeJSONField("commands", &cmds); err != nil {
 		return 400, telegram.Err(400, "Bad Request: invalid commands JSON")
 	}
+	if s.Fidelity().EnforceLimits {
+		if err := telegram.ValidateCommands(cmds); err != nil {
+			return 400, telegram.Err(400, err.Error())
+		}
+	}
 	bot.CommandsJSON = telegram.MustMarshalJSON(cmds)
 	if err := s.Store.UpdateBot(ctx, bot); err != nil {
 		return 500, telegram.Err(500, err.Error())
@@ -1605,6 +1823,9 @@ func (s *Service) apiSendPoll(ctx context.Context, bot *storage.BotRecord, p *ap
 	if question == "" {
 		return 400, telegram.Err(400, "Bad Request: poll question is required")
 	}
+	if s.Fidelity().EnforceLimits && utf8.RuneCountInString(question) > telegram.MaxPollQuestionChars {
+		return 400, telegram.Err(400, "Bad Request: poll question is too long (max 300 chars)")
+	}
 	// Telegram Bot API accepts options as []string or []InputPollOption{text}
 	var rawOpts []any
 	if err := p.decodeJSONField("options", &rawOpts); err != nil || len(rawOpts) < 2 || len(rawOpts) > 10 {
@@ -1614,9 +1835,15 @@ func (s *Service) apiSendPoll(ctx context.Context, bot *storage.BotRecord, p *ap
 	for _, o := range rawOpts {
 		switch v := o.(type) {
 		case string:
+			if s.Fidelity().EnforceLimits && (utf8.RuneCountInString(v) < 1 || utf8.RuneCountInString(v) > telegram.MaxPollOptionChars) {
+				return 400, telegram.Err(400, "Bad Request: poll option must be 1-100 chars")
+			}
 			opts = append(opts, telegram.PollOption{Text: v})
 		case map[string]any:
 			if t, ok := v["text"].(string); ok {
+				if s.Fidelity().EnforceLimits && (utf8.RuneCountInString(t) < 1 || utf8.RuneCountInString(t) > telegram.MaxPollOptionChars) {
+					return 400, telegram.Err(400, "Bad Request: poll option must be 1-100 chars")
+				}
 				opts = append(opts, telegram.PollOption{Text: t})
 			}
 		}
@@ -1632,6 +1859,14 @@ func (s *Service) apiSendPoll(ctx context.Context, bot *storage.BotRecord, p *ap
 	var correctOpt *int
 	if cid, ok := p.getInt("correct_option_id"); ok {
 		correctOpt = &cid
+	}
+	if s.Fidelity().EnforceLimits && pollType == "quiz" {
+		if correctOpt == nil || *correctOpt < 0 || *correctOpt >= len(opts) {
+			return 400, telegram.Err(400, "Bad Request: quiz poll requires valid correct_option_id")
+		}
+		if utf8.RuneCountInString(p.getString("explanation")) > telegram.MaxPollExplainChars {
+			return 400, telegram.Err(400, "Bad Request: poll explanation is too long (max 200 chars)")
+		}
 	}
 	poll := telegram.Poll{
 		ID:                    "poll_" + uuid.NewString()[:12],
@@ -1694,9 +1929,30 @@ func (s *Service) apiStopPoll(ctx context.Context, bot *storage.BotRecord, p *ap
 	return 200, telegram.OK(poll)
 }
 
+func (s *Service) validateInvoiceStrict(currency, providerToken, payload string, prices []telegram.LabeledPrice) error {
+	if !s.Fidelity().EnforceLimits {
+		return nil
+	}
+	if len([]byte(payload)) < 1 || len([]byte(payload)) > telegram.MaxInvoicePayloadByte {
+		return fmt.Errorf("Bad Request: INVOICE_PAYLOAD_INVALID (must be 1-128 bytes)")
+	}
+	if strings.EqualFold(currency, "XTR") {
+		if strings.TrimSpace(providerToken) != "" {
+			return fmt.Errorf("Bad Request: PAYMENT_PROVIDER_INVALID (provider_token must be empty for Telegram Stars XTR invoices)")
+		}
+		if len(prices) != 1 {
+			return fmt.Errorf("Bad Request: PRICES_INVALID (Telegram Stars XTR invoices must contain exactly one price item)")
+		}
+	}
+	return nil
+}
+
 func (s *Service) apiSendInvoice(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
 	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
 	if errResp != nil {
+		return code, *errResp
+	}
+	if code, errResp := s.checkBotSendGuards(ctx, bot, chat); errResp != nil {
 		return code, *errResp
 	}
 	var prices []telegram.LabeledPrice
@@ -1709,6 +1965,9 @@ func (s *Service) apiSendInvoice(ctx context.Context, bot *storage.BotRecord, p 
 	currency := p.getString("currency")
 	if currency == "" {
 		currency = "XTR"
+	}
+	if err := s.validateInvoiceStrict(currency, p.getString("provider_token"), payload, prices); err != nil {
+		return 400, telegram.Err(400, err.Error())
 	}
 	total := 0
 	for _, pr := range prices {
@@ -1754,13 +2013,21 @@ func (s *Service) apiCreateInvoiceLink(ctx context.Context, bot *storage.BotReco
 	if err := p.decodeJSONField("prices", &prices); err != nil || len(prices) == 0 {
 		return 400, telegram.Err(400, "Bad Request: prices must be a non-empty JSON array of LabeledPrice")
 	}
+	currency := p.getString("currency")
+	if currency == "" {
+		currency = "XTR"
+	}
+	payload := p.getString("payload")
+	if err := s.validateInvoiceStrict(currency, p.getString("provider_token"), payload, prices); err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
 	inv, err := s.Payments.CreateInvoice(ctx, payments.CreateInvoiceInput{
 		ProjectID:   bot.ProjectID,
 		BotID:       bot.ID,
 		Title:       p.getString("title"),
 		Description: p.getString("description"),
-		Payload:     p.getString("payload"),
-		Currency:    p.getString("currency"),
+		Payload:     payload,
+		Currency:    currency,
 		Prices:      prices,
 		BaseURL:     s.BaseURL,
 	})
@@ -1768,6 +2035,128 @@ func (s *Service) apiCreateInvoiceLink(ctx context.Context, bot *storage.BotReco
 		return 400, telegram.Err(400, "Bad Request: "+err.Error())
 	}
 	return 200, telegram.OK(inv.InvoiceLink)
+}
+
+func (s *Service) apiAnswerInlineQuery(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
+	qid := p.getString("inline_query_id")
+	if qid == "" {
+		return 400, telegram.Err(400, "Bad Request: inline_query_id is required")
+	}
+	nextOffset := p.getString("next_offset")
+	if s.Fidelity().EnforceLimits && len([]byte(nextOffset)) > 64 {
+		return 400, telegram.Err(400, "Bad Request: NEXT_OFFSET_INVALID (max 64 bytes)")
+	}
+	var results []any
+	if err := p.decodeJSONField("results", &results); err != nil {
+		return 400, telegram.Err(400, "Bad Request: invalid inline query results JSON")
+	}
+	if s.Fidelity().EnforceLimits && len(results) > 50 {
+		return 400, telegram.Err(400, "Bad Request: RESULTS_TOO_MUCH (max 50 inline results)")
+	}
+	rec, err := s.Store.GetInlineQuery(ctx, qid)
+	if err != nil || rec.BotID != bot.ID {
+		return 400, telegram.Err(400, "Bad Request: query is too old and response timeout expired or query ID is invalid")
+	}
+	if s.Fidelity().EnforceCallbackTTL && (rec.Answered || time.Since(rec.CreatedAt) > 30*time.Second) {
+		return 400, telegram.Err(400, "Bad Request: query is too old and response timeout expired or query ID is invalid")
+	}
+	if err := s.Store.AnswerInlineQuery(ctx, qid, telegram.MustMarshalJSON(results)); err != nil {
+		return 400, telegram.Err(400, "Bad Request: query is too old and response timeout expired or query ID is invalid")
+	}
+	return 200, telegram.OK(true)
+}
+
+func (s *Service) apiSetMessageReaction(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
+	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	if errResp != nil {
+		return code, *errResp
+	}
+	msgID, ok := p.getInt64("message_id")
+	if !ok {
+		return 400, telegram.Err(400, "Bad Request: message_id is required")
+	}
+	if _, err := s.Store.GetMessage(ctx, chat.ID, msgID); err != nil {
+		return 400, telegram.Err(400, "Bad Request: message to react not found")
+	}
+	var rx []telegram.ReactionType
+	_ = p.decodeJSONField("reaction", &rx)
+	s.Bus.Publish(events.Event{
+		Type:      "message_reaction",
+		ProjectID: bot.ProjectID,
+		BotID:     bot.ID,
+		ChatID:    chat.ID,
+		Data:      map[string]any{"chat_id": chat.ID, "message_id": msgID, "reaction": rx},
+	})
+	return 200, telegram.OK(true)
+}
+
+func (s *Service) apiCreateForumTopic(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
+	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	if errResp != nil {
+		return code, *errResp
+	}
+	if !chat.IsForum {
+		return 400, telegram.Err(400, "Bad Request: the chat is not a forum")
+	}
+	name := p.getString("name")
+	if utf8.RuneCountInString(name) < 1 || utf8.RuneCountInString(name) > 128 {
+		return 400, telegram.Err(400, "Bad Request: topic name must be 1-128 chars")
+	}
+	iconColor, _ := p.getInt("icon_color")
+	rec := &storage.ForumTopicRecord{ChatID: chat.ID, Name: name, IconColor: iconColor}
+	if err := s.Store.CreateForumTopic(ctx, rec); err != nil {
+		return 500, telegram.Err(500, err.Error())
+	}
+	return 200, telegram.OK(telegram.ForumTopic{
+		MessageThreadID: rec.ThreadID,
+		Name:            rec.Name,
+		IconColor:       rec.IconColor,
+	})
+}
+
+func (s *Service) apiSetForumTopicClosed(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams, closed bool) (int, telegram.APIResponse) {
+	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	if errResp != nil {
+		return code, *errResp
+	}
+	if !chat.IsForum {
+		return 400, telegram.Err(400, "Bad Request: the chat is not a forum")
+	}
+	threadID, ok := p.getInt64("message_thread_id")
+	if !ok {
+		return 400, telegram.Err(400, "Bad Request: message_thread_id is required")
+	}
+	if err := s.Store.SetForumTopicClosed(ctx, chat.ID, threadID, closed); err != nil {
+		return 400, telegram.Err(400, "Bad Request: topic not found")
+	}
+	return 200, telegram.OK(true)
+}
+
+func (s *Service) apiSendMessageDraft(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
+	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	if errResp != nil {
+		return code, *errResp
+	}
+	if code, errResp := s.checkBotSendGuards(ctx, bot, chat); errResp != nil {
+		return code, *errResp
+	}
+	rawText := p.getString("text")
+	if rawText == "" {
+		return 400, telegram.Err(400, "Bad Request: draft text is empty")
+	}
+	text, _, err := s.parseAndValidateText(rawText, p, "entities")
+	if err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
+	draftID, _ := p.getInt64("draft_id")
+	s.Bus.Publish(events.Event{
+		Type:      "message_draft",
+		ProjectID: bot.ProjectID,
+		BotID:     bot.ID,
+		ChatID:    chat.ID,
+		Data:      map[string]any{"chat_id": chat.ID, "draft_id": draftID, "text": text},
+	})
+	return 200, telegram.OK(true)
 }
 
 func (s *Service) apiAnswerPreCheckoutQuery(ctx context.Context, _ *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {

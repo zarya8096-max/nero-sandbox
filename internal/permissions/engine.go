@@ -36,9 +36,19 @@ func NewEngine(store *storage.Store) *Engine {
 // CheckBotAction validates whether a bot is permitted to perform an action in chat.
 func (e *Engine) CheckBotAction(ctx context.Context, bot *storage.BotRecord, chat *storage.ChatRecord, action Action) error {
 	if chat.Type == "private" {
-		// In private chats, check if target user blocked/banned the bot or is banned
-		if u, err := e.store.GetUserByID(ctx, chat.ID); err == nil && u.IsBanned {
-			return fmt.Errorf("Forbidden: bot was blocked by the user")
+		// In private chats, check if target user is deactivated, blocked the bot, or is another bot
+		if u, err := e.store.GetUserByID(ctx, chat.ID); err == nil {
+			if u.IsDeactivated {
+				return fmt.Errorf("Forbidden: user is deactivated")
+			}
+			if u.IsBanned {
+				return fmt.Errorf("Forbidden: bot was blocked by the user")
+			}
+			if u.IsBot {
+				return fmt.Errorf("Forbidden: bots can't send messages to bots")
+			}
+		} else if _, berr := e.store.GetBotByID(ctx, chat.ID); berr == nil {
+			return fmt.Errorf("Forbidden: bots can't send messages to bots")
 		}
 		return nil
 	}
@@ -137,12 +147,17 @@ func (e *Engine) ShouldBotReceiveGroupMessage(ctx context.Context, bot *storage.
 	}
 	trimmed := strings.TrimSpace(text)
 	if strings.HasPrefix(trimmed, "/") {
+		// Real Telegram Privacy Mode nuance: /cmd@other_bot is NOT delivered to this bot!
+		cmdToken := strings.Fields(trimmed)[0]
+		if atIdx := strings.IndexByte(cmdToken, '@'); atIdx > 0 {
+			targetBot := cmdToken[atIdx+1:]
+			if bot.Username != "" && !strings.EqualFold(targetBot, bot.Username) {
+				return false
+			}
+		}
 		return true
 	}
 	if isReplyToBot {
-		return true
-	}
-	if bot.Username != "" && strings.Contains(strings.ToLower(text), "@"+strings.ToLower(bot.Username)) {
 		return true
 	}
 	return false

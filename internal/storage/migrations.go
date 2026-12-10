@@ -293,3 +293,36 @@ CREATE TABLE IF NOT EXISTS settings (
 	value TEXT NOT NULL
 );
 `
+
+const schemaV2Tables = `
+CREATE TABLE IF NOT EXISTS bot_user_sessions (
+	bot_id INTEGER NOT NULL,
+	user_id INTEGER NOT NULL,
+	started_at DATETIME NOT NULL,
+	PRIMARY KEY(bot_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS forum_topics (
+	chat_id INTEGER NOT NULL,
+	thread_id INTEGER NOT NULL,
+	name TEXT NOT NULL,
+	icon_color INTEGER NOT NULL DEFAULT 7322096,
+	is_closed INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	PRIMARY KEY(chat_id, thread_id),
+	FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS inline_queries (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	bot_id INTEGER NOT NULL,
+	from_user_id INTEGER NOT NULL,
+	query TEXT NOT NULL DEFAULT '',
+	offset TEXT NOT NULL DEFAULT '',
+	answered INTEGER NOT NULL DEFAULT 0,
+	results_json TEXT NOT NULL DEFAULT '[]',
+	created_at DATETIME NOT NULL,
+	FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+`

@@ -45,6 +45,7 @@ type Chat struct {
 	Username    string           `json:"username,omitempty"`
 	FirstName   string           `json:"first_name,omitempty"`
 	LastName    string           `json:"last_name,omitempty"`
+	IsForum     bool             `json:"is_forum,omitempty"`
 	Description string           `json:"description,omitempty"`
 	Permissions *ChatPermissions `json:"permissions,omitempty"`
 	PinnedMsg   *Message         `json:"pinned_message,omitempty"`
@@ -312,12 +313,18 @@ type StarAmount struct {
 	NanostarAmount int `json:"nanostar_amount,omitempty"`
 }
 
+// WebAppInfo describes a Web App (Telegram Mini App).
+type WebAppInfo struct {
+	URL string `json:"url"`
+}
+
 // InlineKeyboardButton represents one button of an inline keyboard.
 type InlineKeyboardButton struct {
-	Text         string `json:"text"`
-	URL          string `json:"url,omitempty"`
-	CallbackData string `json:"callback_data,omitempty"`
-	Pay          bool   `json:"pay,omitempty"`
+	Text         string      `json:"text"`
+	URL          string      `json:"url,omitempty"`
+	CallbackData string      `json:"callback_data,omitempty"`
+	WebApp       *WebAppInfo `json:"web_app,omitempty"`
+	Pay          bool        `json:"pay,omitempty"`
 }
 
 // InlineKeyboardMarkup represents an inline keyboard attached to a message.
@@ -371,9 +378,12 @@ type MessageOrigin struct {
 // Message represents a Telegram message.
 type Message struct {
 	MessageID         int64                 `json:"message_id"`
+	MessageThreadID   int64                 `json:"message_thread_id,omitempty"`
 	From              *User                 `json:"from,omitempty"`
+	SenderChat        *Chat                 `json:"sender_chat,omitempty"`
 	Date              int64                 `json:"date"`
 	Chat              Chat                  `json:"chat"`
+	IsTopicMessage    bool                  `json:"is_topic_message,omitempty"`
 	EditDate          int64                 `json:"edit_date,omitempty"`
 	ForwardOrigin     *MessageOrigin        `json:"forward_origin,omitempty"`
 	ReplyToMessage    *Message              `json:"reply_to_message,omitempty"`
@@ -397,8 +407,45 @@ type Message struct {
 	PinnedMessage     *Message              `json:"pinned_message,omitempty"`
 	NewChatMembers    []User                `json:"new_chat_members,omitempty"`
 	LeftChatMember    *User                 `json:"left_chat_member,omitempty"`
+	MigrateToChatID   int64                 `json:"migrate_to_chat_id,omitempty"`
+	MigrateFromChatID int64                 `json:"migrate_from_chat_id,omitempty"`
 	MediaGroupID      string                `json:"media_group_id,omitempty"`
 	ReplyMarkup       *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+}
+
+// InlineQuery represents an incoming inline query.
+type InlineQuery struct {
+	ID       string `json:"id"`
+	From     User   `json:"from"`
+	Query    string `json:"query"`
+	Offset   string `json:"offset"`
+	ChatType string `json:"chat_type,omitempty"`
+}
+
+// ReactionType describes the type of a reaction.
+type ReactionType struct {
+	Type          string `json:"type"` // emoji or custom_emoji
+	Emoji         string `json:"emoji,omitempty"`
+	CustomEmojiID string `json:"custom_emoji_id,omitempty"`
+}
+
+// MessageReactionUpdated represents a change of a reaction on a message performed by a user.
+type MessageReactionUpdated struct {
+	Chat        Chat           `json:"chat"`
+	MessageID   int64          `json:"message_id"`
+	User        *User          `json:"user,omitempty"`
+	ActorChat   *Chat          `json:"actor_chat,omitempty"`
+	Date        int64          `json:"date"`
+	OldReaction []ReactionType `json:"old_reaction"`
+	NewReaction []ReactionType `json:"new_reaction"`
+}
+
+// ForumTopic represents a forum topic in a supergroup.
+type ForumTopic struct {
+	MessageThreadID   int64  `json:"message_thread_id"`
+	Name              string `json:"name"`
+	IconColor         int    `json:"icon_color"`
+	IconCustomEmojiID string `json:"icon_custom_emoji_id,omitempty"`
 }
 
 // CallbackQuery represents an incoming callback query from an inline keyboard button.
@@ -412,17 +459,19 @@ type CallbackQuery struct {
 
 // Update represents an incoming update from Telegram.
 type Update struct {
-	UpdateID         int64              `json:"update_id"`
-	Message          *Message           `json:"message,omitempty"`
-	EditedMessage    *Message           `json:"edited_message,omitempty"`
-	ChannelPost      *Message           `json:"channel_post,omitempty"`
-	EditedChannel    *Message           `json:"edited_channel_post,omitempty"`
-	CallbackQuery    *CallbackQuery     `json:"callback_query,omitempty"`
-	PreCheckoutQuery *PreCheckoutQuery  `json:"pre_checkout_query,omitempty"`
-	Poll             *Poll              `json:"poll,omitempty"`
-	PollAnswer       *PollAnswer        `json:"poll_answer,omitempty"`
-	MyChatMember     *ChatMemberUpdated `json:"my_chat_member,omitempty"`
-	ChatMember       *ChatMemberUpdated `json:"chat_member,omitempty"`
+	UpdateID         int64                   `json:"update_id"`
+	Message          *Message                `json:"message,omitempty"`
+	EditedMessage    *Message                `json:"edited_message,omitempty"`
+	ChannelPost      *Message                `json:"channel_post,omitempty"`
+	EditedChannel    *Message                `json:"edited_channel_post,omitempty"`
+	MessageReaction  *MessageReactionUpdated `json:"message_reaction,omitempty"`
+	InlineQuery      *InlineQuery            `json:"inline_query,omitempty"`
+	CallbackQuery    *CallbackQuery          `json:"callback_query,omitempty"`
+	PreCheckoutQuery *PreCheckoutQuery       `json:"pre_checkout_query,omitempty"`
+	Poll             *Poll                   `json:"poll,omitempty"`
+	PollAnswer       *PollAnswer             `json:"poll_answer,omitempty"`
+	MyChatMember     *ChatMemberUpdated      `json:"my_chat_member,omitempty"`
+	ChatMember       *ChatMemberUpdated      `json:"chat_member,omitempty"`
 }
 
 // UpdateType returns the Telegram update type name matching allowed_updates filters.
@@ -436,6 +485,10 @@ func (u *Update) UpdateType() string {
 		return "channel_post"
 	case u.EditedChannel != nil:
 		return "edited_channel_post"
+	case u.MessageReaction != nil:
+		return "message_reaction"
+	case u.InlineQuery != nil:
+		return "inline_query"
 	case u.CallbackQuery != nil:
 		return "callback_query"
 	case u.PreCheckoutQuery != nil:
@@ -556,6 +609,16 @@ func OK(result any) APIResponse {
 // Err creates an error Telegram APIResponse.
 func Err(code int, description string) APIResponse {
 	return APIResponse{OK: false, ErrorCode: code, Description: description}
+}
+
+// ErrWithMigrate creates a 400 error with migrate_to_chat_id when a group upgrades to a supergroup.
+func ErrWithMigrate(description string, newChatID int64) APIResponse {
+	return APIResponse{
+		OK:          false,
+		ErrorCode:   400,
+		Description: description,
+		Parameters:  &ResponseParameters{MigrateToChatID: newChatID},
+	}
 }
 
 // ErrWithRetry creates an error Telegram APIResponse with retry_after.

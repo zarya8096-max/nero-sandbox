@@ -65,6 +65,7 @@ type StartOptions struct {
 	AllowWebhookHosts []string
 	FaultSeed         int64
 	SeedDefaults      bool
+	StrictTelegram    bool
 }
 
 // Start launches the Nero Sandbox HTTP server, registers instance.json, and wires the scenario runner & web UI.
@@ -106,12 +107,19 @@ func Start(opts StartOptions) (*Runtime, error) {
 	secCfg.BindHost = opts.Host
 	secCfg.AllowWebhookHosts = opts.AllowWebhookHosts
 
+	var fidCfg *emulator.FidelityConfig
+	if opts.StrictTelegram {
+		sc := emulator.StrictTelegramFidelityConfig()
+		fidCfg = &sc
+	}
+
 	svc, err := emulator.NewService(store, emulator.Config{
 		DataDir:   opts.DataDir,
 		BaseURL:   baseURL,
 		Security:  secCfg,
 		Version:   Version,
 		FaultSeed: opts.FaultSeed,
+		Fidelity:  fidCfg,
 	})
 	if err != nil {
 		_ = ln.Close()

@@ -59,16 +59,27 @@ Nero Sandbox targets core **Telegram Bot API 9.x / 10.x** JSON, form-urlencoded,
 | `refundStarPayment` | Supported | Validates charge/user, checks balance, reverses virtual Stars ledger, emits `RefundedPayment` |
 | `getStarTransactions` | Supported | Paginated virtual Telegram Stars ledger (`offset`, `limit`) |
 | `getMyStarBalance` | Supported | Returns bot's virtual `StarAmount` |
+| `answerInlineQuery` | Supported | Validates ≤50 results, ≤64B `next_offset`, 30s TTL; simulates `@bot query` via Control API/MCP |
+| `setMessageReaction` | Supported | Broadcasts reaction update (`message_reaction` gated by `allowed_updates` opt-in) |
+| `createForumTopic` | Supported | Creates topic in supergroups with `is_forum: true`, returns `ForumTopic` |
+| `closeForumTopic` | Supported | Closes an existing forum topic |
+| `reopenForumTopic` | Supported | Reopens a closed forum topic |
+| `sendMessageDraft` | Supported | Bot API 9.x/10.x streaming draft replies broadcast live to Web UI |
+
+## Strict Telegram Fidelity Rules
+
+Nero Sandbox enforces authentic Telegram production constraints (toggleable via `--strict-telegram`, `/api/v1/fidelity`, UI Settings, or MCP `fidelity_configure`):
+- **Markup Parsers (`HTML`, `MarkdownV2`, `Markdown`)** with UTF-16 `MessageEntity` offsets and `400 can't parse entities` errors
+- **Hard Limits**: 4096-char text, 1024-char caption, 64 UTF-8 byte `callback_data`, 200-char callback answer, `pay: true` button positioning, `XTR` empty `provider_token` + single price item, Cloud Bot API file caps (10/50/20 MB) vs Local Bot API mode
+- **State Machines**: Concurrent `getUpdates` poller lock (`409`), `allowed_updates` default exclusion of `chat_member`/`message_reaction`, 48h `deleteMessage` window, 60s `callback_query` expiration & duplicate rejection, edit ownership & media-type mismatch, per-bot `file_id` isolation, uninitiated DM block (`403`), deactivated user (`403`), bot-to-bot block (`403`), Group → Supergroup `migrate_to_chat_id`, Anonymous Admin (`1087968824`), Webhook reply-in-HTTP-200-body execution, and optional automatic Token-Bucket Flood Control (`429 + retry_after`).
 
 ## Explicitly Unsupported / Deferred Capabilities
 
-The following Telegram Bot API features are **not yet implemented** in v0.1.0 and return HTTP `404` if called:
+The following Telegram Bot API features are **not yet implemented** and return HTTP `404` if called:
 
-- Inline queries (`answerInlineQuery`) and chosen inline results
-- Forum topics (`createForumTopic`, `editForumTopic`, `closeForumTopic`, `reopenForumTopic`)
-- Telegram Mini Apps (`answerWebAppQuery`, `setChatMenuButton` web_app launch)
-- Message reactions (`setMessageReaction`), giveaways, boosts, stories, and business connections
+- Telegram Mini App `answerWebAppQuery` & full interactive WebApp iframe (note: authentic HMAC-SHA256 `initData` signing IS supported via `/api/v1/webapp/init-data` and MCP `webapp_sign_init_data`)
+- Giveaways, boosts, stories, business connections, and paid media
 - Sticker set authoring (`createNewStickerSet`, `addStickerToSet`, `uploadStickerFile`)
 - Telegram Passport, Bot Games (`sendGame`, `setGameScore`), and Telegram Gifts
-- Bot API 10.5 `setMySettings` and `sendMessageDraft` streaming (planned on Roadmap)
-- Remote URL fetching when passing an external `https://...` URL to `sendPhoto`/`sendDocument` (intentionally disabled to prevent SSRF; Nero stores a synthetic local placeholder record instead of making outbound network calls)
+- Bot API 10.5 `setMySettings`
+- Remote URL fetching when passing an external `https://...` URL to `sendPhoto`/`sendDocument` (intentionally disabled to prevent SSRF)

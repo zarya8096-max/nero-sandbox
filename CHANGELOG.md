@@ -2,6 +2,16 @@
 
 All notable changes to Nero Sandbox will be documented in this file.
 
+## [Unreleased] — Strict Telegram Fidelity Engine
+
+### Added
+- **Strict Markup Parsers**: Authentic `HTML`, `MarkdownV2`, and legacy `Markdown` parsers producing UTF-16 `MessageEntity` arrays and real `400 Bad Request: can't parse entities` errors.
+- **Hard Telegram Limits & Validators**: 64-byte UTF-8 `callback_data` (`BUTTON_DATA_INVALID`), 1024-char captions, 200-char callback answers, `pay: true` button positioning, `sendMediaGroup` no-`reply_markup`, `setMyCommands` validation, `XTR` empty `provider_token` + single-price rule, Cloud vs Local Bot API file limits, and per-bot `file_id` isolation.
+- **Real Telegram State Machines**: Concurrent `getUpdates` poller lock (`409`), `allowed_updates` default exclusion of `chat_member`/`message_reaction`, 48-hour `deleteMessage` window + message aging helper, 60-second `callback_query` expiration & duplicate rejection, reply-to-deleted check (`allow_sending_without_reply`), edit ownership & media-type validation, "bot can't initiate conversation" (`403`), deactivated user (`403`), bot-to-bot block (`403`), Group → Supergroup migration (`migrate_to_chat_id`), Anonymous Admin (`1087968824`), Channel Post (`from: nil`, `sender_chat`), Privacy Mode `/cmd@otherbot` filtering, and Webhook reply-in-HTTP-200-body execution.
+- **Automatic Token-Bucket Rate Limiter**: Realistic Telegram flood limits (`30 msg/s` global, `1 msg/s` private, `20 msg/min` group) returning `429 + retry_after`.
+- **Additional Bot API 9.x/10.x Methods & Mini App Auth**: `answerInlineQuery`, `setMessageReaction`, `createForumTopic`, `closeForumTopic`, `reopenForumTopic`, `sendMessageDraft`, and HMAC-SHA256 `WebApp` `initData` generator.
+- **CLI, Control API, Web UI & MCP Fidelity Controls**: `--strict-telegram` CLI flag, `/api/v1/fidelity`, UI Settings toggles, and 6 new MCP tools (`fidelity_get`, `fidelity_configure`, `chat_migrate_supergroup`, `inline_query_send`, `message_age`, `webapp_sign_init_data`).
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

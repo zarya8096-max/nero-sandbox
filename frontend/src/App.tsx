@@ -7,6 +7,7 @@ import type {
   ChatMemberRecord,
   ChatRecord,
   FaultRule,
+  FidelityConfig,
   InlineButton,
   InvoiceRecord,
   LiveEvent,
@@ -85,6 +86,7 @@ export const App: React.FC = () => {
   const [scenarios, setScenarios] = useState<ScenarioRecord[]>([]);
   const [testRuns, setTestRuns] = useState<TestRunRecord[]>([]);
   const [snapshots, setSnapshots] = useState<SnapshotRecord[]>([]);
+  const [fidelity, setFidelity] = useState<FidelityConfig | null>(null);
   const [timeline, setTimeline] = useState<LiveEvent[]>([]);
   const [timelineFilter, setTimelineFilter] = useState('');
 
@@ -133,7 +135,7 @@ export const App: React.FC = () => {
   const loadWorkspace = useCallback(async (pid: string) => {
     try {
       setErrorBanner(null);
-      const [projRes, botRes, userRes, chatRes, reqRes, updRes, cbRes, invRes, fltRes, whRes, scRes, trRes, snRes] =
+      const [projRes, botRes, userRes, chatRes, reqRes, updRes, cbRes, invRes, fltRes, whRes, scRes, trRes, snRes, fidRes] =
         await Promise.all([
           api.get<{ projects: Project[] }>('/api/v1/projects'),
           api.get<{ bots: BotRecord[]; base_url: string }>(`/api/v1/bots?project_id=${encodeURIComponent(pid)}`),
@@ -147,7 +149,8 @@ export const App: React.FC = () => {
           api.get<{ deliveries: WebhookDeliveryRecord[] }>(`/api/v1/webhooks/deliveries?project_id=${encodeURIComponent(pid)}&limit=50`),
           api.get<{ scenarios: ScenarioRecord[] }>(`/api/v1/scenarios?project_id=${encodeURIComponent(pid)}`),
           api.get<{ runs: TestRunRecord[] }>(`/api/v1/test-runs?project_id=${encodeURIComponent(pid)}&limit=30`),
-          api.get<{ snapshots: SnapshotRecord[] }>(`/api/v1/snapshots?project_id=${encodeURIComponent(pid)}`)
+          api.get<{ snapshots: SnapshotRecord[] }>(`/api/v1/snapshots?project_id=${encodeURIComponent(pid)}`),
+          api.get<{ fidelity: FidelityConfig }>('/api/v1/fidelity')
         ]);
 
       setProjects(projRes.projects || []);
@@ -165,6 +168,7 @@ export const App: React.FC = () => {
       setScenarios(scRes.scenarios || []);
       setTestRuns(trRes.runs || []);
       setSnapshots(snRes.snapshots || []);
+      if (fidRes.fidelity) setFidelity(fidRes.fidelity);
 
       setActiveBotId((cur) => (cur && botRes.bots.some((b) => b.id === cur) ? cur : botRes.bots[0]?.id || 0));
       setActiveUserId((cur) => (cur && userRes.users.some((u) => u.id === cur) ? cur : userRes.users[0]?.id || 0));
@@ -572,6 +576,22 @@ export const App: React.FC = () => {
                   </button>
                 </div>
 
+                {activeChat && activeChat.type === 'group' && !activeChat.migrated_to_chat_id && (
+                  <div className="form-box" style={{ marginTop: 8 }}>
+                    <button
+                      className="sm"
+                      onClick={async () => {
+                        const res = await api.post<{ new_chat: ChatRecord }>(`/api/v1/chats/${activeChat.id}/migrate`);
+                        showToast(`Migrated group to supergroup ${res.new_chat.id}`);
+                        setActiveChatId(res.new_chat.id);
+                        await loadWorkspace(projectId);
+                      }}
+                    >
+                      Upgrade Group → Supergroup
+                    </button>
+                  </div>
+                )}
+
                 {activeChat && activeChat.type !== 'private' && (
                   <>
                     <div className="section-head"><span>Chat Members ({chatMembers.length})</span></div>
@@ -876,6 +896,56 @@ export const App: React.FC = () => {
 
             {!loading && leftTab === 'settings' && (
               <>
+                <div className="section-head"><span>Strict Telegram Fidelity</span></div>
+                {fidelity && (
+                  <div className="form-box">
+                    <div className="form-row">
+                      <button
+                        className="sm primary"
+                        onClick={async () => {
+                          const r = await api.post<{ fidelity: FidelityConfig }>('/api/v1/fidelity', { preset: 'strict' });
+                          setFidelity(r.fidelity);
+                          showToast('Strict Telegram Mode enabled');
+                        }}
+                      >
+                        Strict Preset
+                      </button>
+                      <button
+                        className="sm"
+                        onClick={async () => {
+                          const r = await api.post<{ fidelity: FidelityConfig }>('/api/v1/fidelity', { preset: 'default' });
+                          setFidelity(r.fidelity);
+                          showToast('Default Fidelity restored');
+                        }}
+                      >
+                        Default Preset
+                      </button>
+                    </div>
+                    {([
+                      ['parse_mode_strict', 'Strict HTML / MarkdownV2'],
+                      ['enforce_limits', 'Hard Limits (64B cb, 1024 cap, XTR)'],
+                      ['enforce_initiate_rule', 'Block Uninitiated DM (403)'],
+                      ['enforce_rate_limits', 'Real Flood Limits (429)'],
+                      ['enforce_48h_delete_window', '48h Delete Window'],
+                      ['enforce_allowed_updates_defaults', 'Strict allowed_updates'],
+                      ['enforce_concurrent_poller_lock', 'Concurrent Poller Lock (409)'],
+                      ['realistic_64bit_ids', '64-bit User IDs (> 2^31)']
+                    ] as Array<[keyof FidelityConfig, string]>).map(([k, label]) => (
+                      <label key={k} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(fidelity[k])}
+                          onChange={async (e) => {
+                            const r = await api.post<{ fidelity: FidelityConfig }>('/api/v1/fidelity', { [k]: e.target.checked });
+                            setFidelity(r.fidelity);
+                          }}
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                )}
+
                 <div className="section-head"><span>New Project</span></div>
                 <div className="form-box">
                   <input placeholder="Project name" value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} />

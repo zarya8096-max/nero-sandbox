@@ -33,6 +33,9 @@ func DefaultRetryPolicy() RetryPolicy {
 	}
 }
 
+// ReplyExecutor executes a Telegram Bot API method returned directly in a webhook's HTTP 200 JSON body.
+type ReplyExecutor func(ctx context.Context, bot *storage.BotRecord, method string, params map[string]any)
+
 // Dispatcher delivers Telegram Updates to registered local bot webhooks safely.
 type Dispatcher struct {
 	store             *storage.Store
@@ -41,6 +44,7 @@ type Dispatcher struct {
 	allowWebhookHosts []string
 	policy            RetryPolicy
 	client            *http.Client
+	replyExec         ReplyExecutor
 	mu                sync.RWMutex
 }
 
@@ -67,6 +71,13 @@ func NewDispatcher(store *storage.Store, bus *events.Bus, faultEngine *faults.En
 			},
 		},
 	}
+}
+
+// SetReplyExecutor attaches the emulator callback used for Telegram webhook reply-in-body calls.
+func (d *Dispatcher) SetReplyExecutor(fn ReplyExecutor) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.replyExec = fn
 }
 
 // SetPolicy updates retry settings at runtime.
@@ -190,6 +201,20 @@ func (d *Dispatcher) Deliver(ctx context.Context, bot *storage.BotRecord, upd *s
 						BotID:     bot.ID,
 						Data:      rec,
 					})
+				}
+
+				// Real Telegram feature: webhook HTTP 200 response body may contain {"method": "sendMessage", ...}
+				d.mu.RLock()
+				execFn := d.replyExec
+				d.mu.RUnlock()
+				if execFn != nil && strings.TrimSpace(respBody) != "" {
+					var bodyMap map[string]any
+					if json.Unmarshal([]byte(respBody), &bodyMap) == nil {
+						if m, ok := bodyMap["method"].(string); ok && strings.TrimSpace(m) != "" {
+							delete(bodyMap, "method")
+							execFn(ctx, bot, m, bodyMap)
+						}
+					}
 				}
 				return nil
 			}

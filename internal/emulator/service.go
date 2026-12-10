@@ -21,6 +21,7 @@ import (
 	"github.com/zarya8096-max/nero-sandbox/internal/inspector"
 	"github.com/zarya8096-max/nero-sandbox/internal/payments"
 	"github.com/zarya8096-max/nero-sandbox/internal/permissions"
+	"github.com/zarya8096-max/nero-sandbox/internal/ratelimit"
 	"github.com/zarya8096-max/nero-sandbox/internal/security"
 	"github.com/zarya8096-max/nero-sandbox/internal/storage"
 	"github.com/zarya8096-max/nero-sandbox/internal/telegram"
@@ -34,6 +35,7 @@ type Config struct {
 	Security  security.Config
 	Version   string
 	FaultSeed int64
+	Fidelity  *FidelityConfig
 }
 
 // Service coordinates all Telegram Bot API emulation, virtual users, chats, payments, webhooks, and faults.
@@ -45,6 +47,7 @@ type Service struct {
 	Faults      *faults.Engine
 	Inspector   *inspector.Recorder
 	Webhooks    *webhook.Dispatcher
+	RateLimiter *ratelimit.Limiter
 	Security    security.Config
 	DataDir     string
 	FilesDir    string
@@ -52,6 +55,7 @@ type Service struct {
 	Version     string
 	StartedAt   time.Time
 
+	fidelity     *fidelityState
 	outOfOrderMu sync.Mutex
 	heldUpdate   map[int64]*telegram.Update // for out_of_order_update fault simulation
 	uiHandler    http.Handler
@@ -79,6 +83,11 @@ func NewService(store *storage.Store, cfg Config) (*Service, error) {
 	insp := inspector.NewRecorder(store, bus, cfg.Security.RedactTokensDefault)
 	wh := webhook.NewDispatcher(store, bus, faultEngine, cfg.Security.AllowWebhookHosts)
 
+	fidCfg := DefaultFidelityConfig()
+	if cfg.Fidelity != nil {
+		fidCfg = *cfg.Fidelity
+	}
+
 	svc := &Service{
 		Store:       store,
 		Bus:         bus,
@@ -87,14 +96,17 @@ func NewService(store *storage.Store, cfg Config) (*Service, error) {
 		Faults:      faultEngine,
 		Inspector:   insp,
 		Webhooks:    wh,
+		RateLimiter: defaultRateLimiter(fidCfg),
 		Security:    cfg.Security,
 		DataDir:     cfg.DataDir,
 		FilesDir:    filesDir,
 		BaseURL:     strings.TrimRight(cfg.BaseURL, "/"),
 		Version:     cfg.Version,
 		StartedAt:   time.Now().UTC(),
+		fidelity:    newFidelityState(fidCfg),
 		heldUpdate:  make(map[int64]*telegram.Update),
 	}
+	wh.SetReplyExecutor(svc.ExecuteWebhookReply)
 
 	// Ensure default project exists
 	ctx := context.Background()
@@ -212,6 +224,7 @@ func (s *Service) ChatRecordToTelegram(ctx context.Context, c *storage.ChatRecor
 		Type:        c.Type,
 		Title:       c.Title,
 		Username:    c.Username,
+		IsForum:     c.IsForum,
 		Description: c.Description,
 	}
 	if c.Type == "private" {
@@ -335,15 +348,17 @@ func (s *Service) persistAndDispatchUpdate(ctx context.Context, bot *storage.Bot
 
 // SendUserMessageInput represents a simulated user sending text or media into a chat.
 type SendUserMessageInput struct {
-	ProjectID    string `json:"project_id"`
-	BotID        int64  `json:"bot_id"`
-	UserID       int64  `json:"user_id"`
-	ChatID       int64  `json:"chat_id"` // optional: defaults to private chat (user_id)
-	Text         string `json:"text"`
-	Caption      string `json:"caption,omitempty"`
-	ReplyToMsgID int64  `json:"reply_to_message_id,omitempty"`
-	MediaType    string `json:"media_type,omitempty"`
-	FileID       string `json:"file_id,omitempty"`
+	ProjectID        string `json:"project_id"`
+	BotID            int64  `json:"bot_id"`
+	UserID           int64  `json:"user_id"`
+	ChatID           int64  `json:"chat_id"` // optional: defaults to private chat (user_id)
+	MessageThreadID  int64  `json:"message_thread_id,omitempty"`
+	Text             string `json:"text"`
+	Caption          string `json:"caption,omitempty"`
+	ReplyToMsgID     int64  `json:"reply_to_message_id,omitempty"`
+	MediaType        string `json:"media_type,omitempty"`
+	FileID           string `json:"file_id,omitempty"`
+	AsAnonymousAdmin bool   `json:"as_anonymous_admin,omitempty"`
 }
 
 // SendUserMessage simulates a virtual user sending a message, persists it, checks permissions & privacy mode,
@@ -383,12 +398,27 @@ func (s *Service) SendUserMessage(ctx context.Context, in SendUserMessageInput) 
 	tgChat := s.ChatRecordToTelegram(ctx, chat)
 
 	tgMsg := telegram.Message{
-		From:     &tgUser,
-		Date:     time.Now().Unix(),
-		Chat:     tgChat,
-		Text:     in.Text,
-		Entities: telegram.ExtractEntities(in.Text),
-		Caption:  in.Caption,
+		Date:            time.Now().Unix(),
+		Chat:            tgChat,
+		MessageThreadID: in.MessageThreadID,
+		IsTopicMessage:  in.MessageThreadID > 0,
+		Text:            in.Text,
+		Entities:        telegram.ExtractEntities(in.Text),
+		Caption:         in.Caption,
+	}
+	switch {
+	case chat.Type == "channel":
+		// Real Telegram channel_post omits `from` and populates `sender_chat`!
+		chatCopy := tgChat
+		tgMsg.SenderChat = &chatCopy
+	case in.AsAnonymousAdmin && (chat.Type == "group" || chat.Type == "supergroup"):
+		// Real Telegram anonymous group admin uses GroupAnonymousBot (1087968824) + sender_chat!
+		anon := AnonymousAdminUser()
+		chatCopy := tgChat
+		tgMsg.From = &anon
+		tgMsg.SenderChat = &chatCopy
+	default:
+		tgMsg.From = &tgUser
 	}
 
 	var replyToBotID int64
@@ -456,6 +486,10 @@ func (s *Service) SendUserMessage(ctx context.Context, in SendUserMessageInput) 
 
 	for i := range targetBots {
 		b := &targetBots[i]
+		// Record conversation initiation for private chats (enables strict 'bot cannot initiate conversation' check)
+		if chat.Type == "private" {
+			_ = s.Store.MarkBotUserStarted(ctx, b.ID, user.ID)
+		}
 		isReplyToThisBot := replyToBotID == b.ID
 		if !s.Permissions.ShouldBotReceiveGroupMessage(ctx, b, chat, in.Text, isReplyToThisBot) {
 			continue

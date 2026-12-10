@@ -97,6 +97,7 @@ func cmdServe(args []string) int {
 	allowWH := fs.String("allow-webhook-hosts", "", "Comma-separated non-loopback hostnames explicitly allowed for webhooks")
 	seed := fs.Int64("seed", 0, "Deterministic random seed for fault injection")
 	noSeedDefaults := fs.Bool("no-seed-defaults", false, "Do not auto-create a demo bot and test users on empty database")
+	strictTG := fs.Bool("strict-telegram", false, "Enable full Strict Telegram Fidelity Mode (rate limits, initiate rule, 64-bit user IDs, strict markup/limits)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -118,6 +119,7 @@ func cmdServe(args []string) int {
 		AllowWebhookHosts: allowList,
 		FaultSeed:         *seed,
 		SeedDefaults:      !*noSeedDefaults,
+		StrictTelegram:    *strictTG,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error starting Nero Sandbox: %v\n", err)

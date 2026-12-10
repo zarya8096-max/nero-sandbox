@@ -1290,6 +1290,149 @@ func (s *Server) registerTools() {
 	})
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "fidelity_get",
+		Description: "Inspect active Strict Telegram Fidelity rules (parse_mode validation, 64B callback_data, rate limits, initiate rule, 48h delete window, etc.).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ EmptyIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		res, err := c.DoJSON(ctx, "GET", "/api/v1/fidelity", nil)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type FidelityConfigureIn struct {
+		Preset                        string `json:"preset,omitempty" jsonschema:"Quick preset: 'strict' (all real Telegram constraints ON) or 'default'"`
+		ParseModeStrict               *bool  `json:"parse_mode_strict,omitempty" jsonschema:"Enforce real HTML/MarkdownV2/Markdown entity parsing"`
+		EnforceLimits                 *bool  `json:"enforce_limits,omitempty" jsonschema:"Enforce 64-byte callback_data, 1024-char captions, XTR Stars rules"`
+		EnforceInitiateRule           *bool  `json:"enforce_initiate_rule,omitempty" jsonschema:"Return 403 if bot messages user who never started the bot"`
+		Enforce48hDeleteWindow        *bool  `json:"enforce_48h_delete_window,omitempty" jsonschema:"Reject deleteMessage on messages older than 48 hours"`
+		EnforceAllowedUpdatesDefaults *bool  `json:"enforce_allowed_updates_defaults,omitempty" jsonschema:"Exclude chat_member/message_reaction unless explicitly opted-in"`
+		EnforceConcurrentPollerLock   *bool  `json:"enforce_concurrent_poller_lock,omitempty" jsonschema:"Return 409 Conflict on simultaneous getUpdates for same bot"`
+		EnforceCallbackTTL            *bool  `json:"enforce_callback_ttl,omitempty" jsonschema:"Reject expired (>60s) or duplicate answerCallbackQuery"`
+		EnforceRateLimits             *bool  `json:"enforce_rate_limits,omitempty" jsonschema:"Enable realistic Telegram flood control (30/s global, 1/s private, 20/min group)"`
+		Realistic64BitIDs             *bool  `json:"realistic_64bit_ids,omitempty" jsonschema:"Generate 64-bit user IDs (> 5,000,000,000) to catch int32 overflow bugs"`
+		LocalBotAPIServerMode         *bool  `json:"local_bot_api_server_mode,omitempty" jsonschema:"Switch file limits from Cloud Bot API (10/50/20MB) to Local Bot API (2000MB)"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "fidelity_configure",
+		Description: "Configure Strict Telegram Fidelity Mode rules to reproduce real-world production Telegram constraints and catch bot bugs.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in FidelityConfigureIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/fidelity", in)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type ChatMigrateIn struct {
+		ChatID int64 `json:"chat_id" jsonschema:"Basic group chat ID to upgrade into a supergroup (-100...)"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "chat_migrate_supergroup",
+		Description: "Upgrade a basic group to a supergroup, emitting migrate_to_chat_id / migrate_from_chat_id updates and causing calls on old chat_id to return 400 with migrate_to_chat_id.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ChatMigrateIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		res, err := c.DoJSON(ctx, "POST", fmt.Sprintf("/api/v1/chats/%d/migrate", in.ChatID), nil)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type InlineQuerySendIn struct {
+		BotID    int64  `json:"bot_id,omitempty" jsonschema:"Target bot ID"`
+		UserID   int64  `json:"user_id,omitempty" jsonschema:"Sender virtual user ID"`
+		Query    string `json:"query" jsonschema:"Inline query text"`
+		Offset   string `json:"offset,omitempty" jsonschema:"Pagination offset"`
+		ChatType string `json:"chat_type,omitempty" jsonschema:"Origin chat type (sender, private, group, supergroup, channel)"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "inline_query_send",
+		Description: "Simulate a user typing @bot <query> to test answerInlineQuery handlers.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in InlineQuerySendIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		if in.BotID == 0 {
+			if bid, berr := s.resolveBotID(ctx, c, 0); berr == nil {
+				in.BotID = bid
+			}
+		}
+		if in.UserID == 0 {
+			if uid, uerr := s.resolveUserID(ctx, c, 0); uerr == nil {
+				in.UserID = uid
+			}
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/inline-queries/send", in)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type MessageAgeIn struct {
+		ChatID    int64 `json:"chat_id" jsonschema:"Chat ID"`
+		MessageID int64 `json:"message_id" jsonschema:"Message ID to backdate"`
+		HoursAgo  int   `json:"hours_ago,omitempty" jsonschema:"Hours in the past to set created_at (default 49 to trigger 48h deleteMessage rule)"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "message_age",
+		Description: "Backdate a message's timestamp to test Telegram's 48-hour deleteMessage restriction deterministically.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MessageAgeIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/messages/age", in)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type WebAppInitDataIn struct {
+		BotID      int64  `json:"bot_id,omitempty" jsonschema:"Bot ID whose token signs initData"`
+		UserID     int64  `json:"user_id,omitempty" jsonschema:"Virtual user ID embedded in initData"`
+		StartParam string `json:"start_param,omitempty" jsonschema:"Optional Mini App start_param"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "webapp_sign_init_data",
+		Description: "Generate an authentic HMAC-SHA256 signed Telegram Mini App (WebApp) initData string for backend auth verification testing.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in WebAppInitDataIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		if in.BotID == 0 {
+			if bid, berr := s.resolveBotID(ctx, c, 0); berr == nil {
+				in.BotID = bid
+			}
+		}
+		if in.UserID == 0 {
+			if uid, uerr := s.resolveUserID(ctx, c, 0); uerr == nil {
+				in.UserID = uid
+			}
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/webapp/init-data", in)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "test_report_get",
 		Description: "List recent automated test run reports for the active project.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ProjectFilterIn) (*mcp.CallToolResult, ToolResult, error) {

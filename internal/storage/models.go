@@ -27,6 +27,7 @@ type BotRecord struct {
 	WebhookURL              string    `json:"webhook_url"`
 	WebhookSecret           string    `json:"webhook_secret"`
 	WebhookAllowedJSON      string    `json:"webhook_allowed_json"`
+	PollingAllowedJSON      string    `json:"polling_allowed_json"`
 	WebhookMaxConnections   int       `json:"webhook_max_connections"`
 	WebhookLastErrorDate    int64     `json:"webhook_last_error_date"`
 	WebhookLastErrorMessage string    `json:"webhook_last_error_message"`
@@ -36,32 +37,58 @@ type BotRecord struct {
 
 // UserRecord stores a virtual test user persona.
 type UserRecord struct {
-	ID           int64     `json:"id"`
-	ProjectID    string    `json:"project_id"`
-	Username     string    `json:"username"`
-	FirstName    string    `json:"first_name"`
-	LastName     string    `json:"last_name"`
-	LanguageCode string    `json:"language_code"`
-	IsPremium    bool      `json:"is_premium"`
-	IsBot        bool      `json:"is_bot"`
-	IsBanned     bool      `json:"is_banned"`
-	ProfilePhoto string    `json:"profile_photo"`
-	StarBalance  int       `json:"star_balance"`
-	Tags         string    `json:"tags"` // e.g., "customer,vip"
-	CreatedAt    time.Time `json:"created_at"`
+	ID            int64     `json:"id"`
+	ProjectID     string    `json:"project_id"`
+	Username      string    `json:"username"`
+	FirstName     string    `json:"first_name"`
+	LastName      string    `json:"last_name"`
+	LanguageCode  string    `json:"language_code"`
+	IsPremium     bool      `json:"is_premium"`
+	IsBot         bool      `json:"is_bot"`
+	IsBanned      bool      `json:"is_banned"`
+	IsDeactivated bool      `json:"is_deactivated"`
+	ProfilePhoto  string    `json:"profile_photo"`
+	StarBalance   int       `json:"star_balance"`
+	Tags          string    `json:"tags"` // e.g., "customer,vip"
+	CreatedAt     time.Time `json:"created_at"`
 }
 
 // ChatRecord stores a simulated Telegram chat (private, group, supergroup, channel).
 type ChatRecord struct {
-	ID              int64     `json:"id"`
-	ProjectID       string    `json:"project_id"`
-	Type            string    `json:"type"` // private, group, supergroup, channel
-	Title           string    `json:"title"`
-	Username        string    `json:"username"`
-	Description     string    `json:"description"`
-	PermissionsJSON string    `json:"permissions_json"`
-	PinnedMessageID int64     `json:"pinned_message_id"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID               int64     `json:"id"`
+	ProjectID        string    `json:"project_id"`
+	Type             string    `json:"type"` // private, group, supergroup, channel
+	Title            string    `json:"title"`
+	Username         string    `json:"username"`
+	Description      string    `json:"description"`
+	PermissionsJSON  string    `json:"permissions_json"`
+	PinnedMessageID  int64     `json:"pinned_message_id"`
+	IsForum          bool      `json:"is_forum"`
+	MigratedToChatID int64     `json:"migrated_to_chat_id"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// ForumTopicRecord stores a simulated supergroup forum topic.
+type ForumTopicRecord struct {
+	ChatID    int64     `json:"chat_id"`
+	ThreadID  int64     `json:"message_thread_id"`
+	Name      string    `json:"name"`
+	IconColor int       `json:"icon_color"`
+	IsClosed  bool      `json:"is_closed"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// InlineQueryRecord stores simulated inline queries and bot answers.
+type InlineQueryRecord struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	BotID       int64     `json:"bot_id"`
+	FromUserID  int64     `json:"from_user_id"`
+	Query       string    `json:"query"`
+	Offset      string    `json:"offset"`
+	Answered    bool      `json:"answered"`
+	ResultsJSON string    `json:"results_json"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // ChatMemberRecord tracks membership, roles, and granular permissions inside a chat.

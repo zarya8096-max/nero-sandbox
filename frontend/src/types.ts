@@ -30,6 +30,7 @@ export interface UserRecord {
   language_code: string;
   is_premium: boolean;
   is_banned: boolean;
+  is_deactivated?: boolean;
   star_balance: number;
   tags: string;
 }
@@ -42,6 +43,24 @@ export interface ChatRecord {
   username: string;
   description: string;
   pinned_message_id: number;
+  is_forum?: boolean;
+  migrated_to_chat_id?: number;
+}
+
+export interface FidelityConfig {
+  parse_mode_strict: boolean;
+  enforce_limits: boolean;
+  enforce_initiate_rule: boolean;
+  enforce_48h_delete_window: boolean;
+  enforce_allowed_updates_defaults: boolean;
+  enforce_concurrent_poller_lock: boolean;
+  enforce_callback_ttl: boolean;
+  enforce_reply_target_exists: boolean;
+  enforce_edit_ownership_and_type: boolean;
+  enforce_per_bot_file_id: boolean;
+  enforce_rate_limits: boolean;
+  realistic_64bit_ids: boolean;
+  local_bot_api_server_mode: boolean;
 }
 
 export interface ChatMemberRecord {

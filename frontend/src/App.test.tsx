@@ -20,7 +20,8 @@ beforeEach(() => {
         '/api/v1/webhooks/deliveries': { deliveries: [] },
         '/api/v1/scenarios': { scenarios: [] },
         '/api/v1/test-runs': { runs: [] },
-        '/api/v1/snapshots': { snapshots: [] }
+        '/api/v1/snapshots': { snapshots: [] },
+        '/api/v1/fidelity': { fidelity: { parse_mode_strict: true, enforce_limits: true } }
       };
       const key = Object.keys(mockMap).find((k) => url.startsWith(k));
       const payload = key ? mockMap[key] : { members: [] };
