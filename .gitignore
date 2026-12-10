@@ -1,0 +1,36 @@
+# Binaries & build outputs
+/bin/
+/dist/
+/build/
+*.exe
+*.out
+*.test
+coverage.out
+
+# Local runtime state & databases
+*.db
+*.db-shm
+*.db-wal
+.nero/
+nero-data/
+/tmp/
+
+# Frontend dependencies & caches (embedded dist is committed or generated via scripts/build-frontend.sh)
+frontend/node_modules/
+frontend/.vite/
+packages/npm-launcher/bin/
+packages/npm-launcher/node_modules/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Environment & secret files (never commit tokens)
+.env
+.env.*
+*.pem
+*.key

@@ -1,0 +1,578 @@
+package telegram
+
+import (
+	"encoding/json"
+	"strings"
+	"unicode/utf16"
+)
+
+// APIResponse is the standard Telegram Bot API envelope.
+type APIResponse struct {
+	OK          bool                `json:"ok"`
+	Result      any                 `json:"result,omitempty"`
+	ErrorCode   int                 `json:"error_code,omitempty"`
+	Description string              `json:"description,omitempty"`
+	Parameters  *ResponseParameters `json:"parameters,omitempty"`
+}
+
+// ResponseParameters contains optional error recovery metadata such as retry_after.
+type ResponseParameters struct {
+	MigrateToChatID int64 `json:"migrate_to_chat_id,omitempty"`
+	RetryAfter      int   `json:"retry_after,omitempty"`
+}
+
+// User represents a Telegram user or bot (including BotFullInfo fields for getMe).
+type User struct {
+	ID                      int64  `json:"id"`
+	IsBot                   bool   `json:"is_bot"`
+	FirstName               string `json:"first_name"`
+	LastName                string `json:"last_name,omitempty"`
+	Username                string `json:"username,omitempty"`
+	LanguageCode            string `json:"language_code,omitempty"`
+	IsPremium               bool   `json:"is_premium,omitempty"`
+	CanJoinGroups           *bool  `json:"can_join_groups,omitempty"`
+	CanReadAllGroupMessages *bool  `json:"can_read_all_group_messages,omitempty"`
+	SupportsInlineQueries   *bool  `json:"supports_inline_queries,omitempty"`
+	CanConnectToBusiness    *bool  `json:"can_connect_to_business,omitempty"`
+	HasMainWebApp           *bool  `json:"has_main_web_app,omitempty"`
+}
+
+// Chat represents a Telegram chat (private, group, supergroup, channel).
+type Chat struct {
+	ID          int64            `json:"id"`
+	Type        string           `json:"type"` // private, group, supergroup, channel
+	Title       string           `json:"title,omitempty"`
+	Username    string           `json:"username,omitempty"`
+	FirstName   string           `json:"first_name,omitempty"`
+	LastName    string           `json:"last_name,omitempty"`
+	Description string           `json:"description,omitempty"`
+	Permissions *ChatPermissions `json:"permissions,omitempty"`
+	PinnedMsg   *Message         `json:"pinned_message,omitempty"`
+}
+
+// ChatPermissions describes actions that a non-administrator user is allowed to take in a chat.
+type ChatPermissions struct {
+	CanSendMessages       bool `json:"can_send_messages"`
+	CanSendAudios         bool `json:"can_send_audios"`
+	CanSendDocuments      bool `json:"can_send_documents"`
+	CanSendPhotos         bool `json:"can_send_photos"`
+	CanSendVideos         bool `json:"can_send_videos"`
+	CanSendVideoNotes     bool `json:"can_send_video_notes"`
+	CanSendVoiceNotes     bool `json:"can_send_voice_notes"`
+	CanSendPolls          bool `json:"can_send_polls"`
+	CanSendOtherMessages  bool `json:"can_send_other_messages"`
+	CanAddWebPagePreviews bool `json:"can_add_web_page_previews"`
+	CanChangeInfo         bool `json:"can_change_info"`
+	CanInviteUsers        bool `json:"can_invite_users"`
+	CanPinMessages        bool `json:"can_pin_messages"`
+	CanManageTopics       bool `json:"can_manage_topics"`
+}
+
+// DefaultChatPermissions returns permissive defaults for standard group chats.
+func DefaultChatPermissions() ChatPermissions {
+	return ChatPermissions{
+		CanSendMessages:       true,
+		CanSendAudios:         true,
+		CanSendDocuments:      true,
+		CanSendPhotos:         true,
+		CanSendVideos:         true,
+		CanSendVideoNotes:     true,
+		CanSendVoiceNotes:     true,
+		CanSendPolls:          true,
+		CanSendOtherMessages:  true,
+		CanAddWebPagePreviews: true,
+		CanInviteUsers:        true,
+	}
+}
+
+// ChatMember describes a member of a chat and their permissions.
+type ChatMember struct {
+	Status              string `json:"status"` // creator, administrator, member, restricted, left, kicked
+	User                User   `json:"user"`
+	CustomTitle         string `json:"custom_title,omitempty"`
+	IsAnonymous         bool   `json:"is_anonymous,omitempty"`
+	CanBeEdited         bool   `json:"can_be_edited,omitempty"`
+	CanManageChat       bool   `json:"can_manage_chat,omitempty"`
+	CanDeleteMessages   bool   `json:"can_delete_messages,omitempty"`
+	CanManageVideoChats bool   `json:"can_manage_video_chats,omitempty"`
+	CanRestrictMembers  bool   `json:"can_restrict_members,omitempty"`
+	CanPromoteMembers   bool   `json:"can_promote_members,omitempty"`
+	CanChangeInfo       bool   `json:"can_change_info,omitempty"`
+	CanInviteUsers      bool   `json:"can_invite_users,omitempty"`
+	CanPostMessages     bool   `json:"can_post_messages,omitempty"`
+	CanEditMessages     bool   `json:"can_edit_messages,omitempty"`
+	CanPinMessages      bool   `json:"can_pin_messages,omitempty"`
+	CanSendMessages     bool   `json:"can_send_messages,omitempty"`
+	CanSendPolls        bool   `json:"can_send_polls,omitempty"`
+	CanSendOtherMsgs    bool   `json:"can_send_other_messages,omitempty"`
+	UntilDate           int64  `json:"until_date,omitempty"`
+}
+
+// ChatMemberUpdated represents changes in the status of a chat member.
+type ChatMemberUpdated struct {
+	Chat          Chat       `json:"chat"`
+	From          User       `json:"from"`
+	Date          int64      `json:"date"`
+	OldChatMember ChatMember `json:"old_chat_member"`
+	NewChatMember ChatMember `json:"new_chat_member"`
+}
+
+// MessageEntity represents one special entity in a text message (bot_command, mention, hashtag, url).
+type MessageEntity struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	URL    string `json:"url,omitempty"`
+}
+
+// PhotoSize represents one size of a photo or a file/sticker thumbnail.
+type PhotoSize struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Document represents a general file.
+type Document struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileName     string `json:"file_name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Audio represents an audio file.
+type Audio struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Duration     int    `json:"duration"`
+	Performer    string `json:"performer,omitempty"`
+	Title        string `json:"title,omitempty"`
+	FileName     string `json:"file_name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Video represents a video file.
+type Video struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Duration     int    `json:"duration"`
+	FileName     string `json:"file_name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Voice represents a voice note.
+type Voice struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Duration     int    `json:"duration"`
+	MimeType     string `json:"mime_type,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Animation represents an animation file (GIF or H.264/MPEG-4 AVC video without sound).
+type Animation struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	Duration     int    `json:"duration"`
+	FileName     string `json:"file_name,omitempty"`
+	MimeType     string `json:"mime_type,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Sticker represents a sticker.
+type Sticker struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	Type         string `json:"type"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	IsAnimated   bool   `json:"is_animated"`
+	IsVideo      bool   `json:"is_video"`
+	Emoji        string `json:"emoji,omitempty"`
+	FileSize     int64  `json:"file_size,omitempty"`
+}
+
+// Location represents a point on the map.
+type Location struct {
+	Longitude float64 `json:"longitude"`
+	Latitude  float64 `json:"latitude"`
+}
+
+// Contact represents a phone contact.
+type Contact struct {
+	PhoneNumber string `json:"phone_number"`
+	FirstName   string `json:"first_name"`
+	LastName    string `json:"last_name,omitempty"`
+	UserID      int64  `json:"user_id,omitempty"`
+	VCard       string `json:"vcard,omitempty"`
+}
+
+// PollOption contains information about one answer option in a poll.
+type PollOption struct {
+	Text       string `json:"text"`
+	VoterCount int    `json:"voter_count"`
+}
+
+// Poll contains information about a poll.
+type Poll struct {
+	ID                    string       `json:"id"`
+	Question              string       `json:"question"`
+	Options               []PollOption `json:"options"`
+	TotalVoterCount       int          `json:"total_voter_count"`
+	IsClosed              bool         `json:"is_closed"`
+	IsAnonymous           bool         `json:"is_anonymous"`
+	Type                  string       `json:"type"` // regular or quiz
+	AllowsMultipleAnswers bool         `json:"allows_multiple_answers"`
+	CorrectOptionID       *int         `json:"correct_option_id,omitempty"`
+	Explanation           string       `json:"explanation,omitempty"`
+}
+
+// PollAnswer represents an answer of a user in a non-anonymous poll.
+type PollAnswer struct {
+	PollID    string `json:"poll_id"`
+	User      *User  `json:"user,omitempty"`
+	OptionIDs []int  `json:"option_ids"`
+}
+
+// LabeledPrice represents a portion of the price for goods or services.
+type LabeledPrice struct {
+	Label  string `json:"label"`
+	Amount int    `json:"amount"`
+}
+
+// Invoice contains basic information about an invoice.
+type Invoice struct {
+	Title          string `json:"title"`
+	Description    string `json:"description"`
+	StartParameter string `json:"start_parameter"`
+	Currency       string `json:"currency"`
+	TotalAmount    int    `json:"total_amount"`
+}
+
+// PreCheckoutQuery contains information about an incoming pre-checkout query.
+type PreCheckoutQuery struct {
+	ID             string `json:"id"`
+	From           User   `json:"from"`
+	Currency       string `json:"currency"`
+	TotalAmount    int    `json:"total_amount"`
+	InvoicePayload string `json:"invoice_payload"`
+}
+
+// SuccessfulPayment contains basic information about a successful payment.
+type SuccessfulPayment struct {
+	Currency                string `json:"currency"`
+	TotalAmount             int    `json:"total_amount"`
+	InvoicePayload          string `json:"invoice_payload"`
+	TelegramPaymentChargeID string `json:"telegram_payment_charge_id"`
+	ProviderPaymentChargeID string `json:"provider_payment_charge_id"`
+}
+
+// RefundedPayment contains basic information about a refunded payment.
+type RefundedPayment struct {
+	Currency                string `json:"currency"`
+	TotalAmount             int    `json:"total_amount"`
+	InvoicePayload          string `json:"invoice_payload"`
+	TelegramPaymentChargeID string `json:"telegram_payment_charge_id"`
+	ProviderPaymentChargeID string `json:"provider_payment_charge_id,omitempty"`
+}
+
+// TransactionPartner represents the partner in a Telegram Stars transaction.
+type TransactionPartner struct {
+	Type           string `json:"type"` // user, fragment, telegram_ads, other
+	User           *User  `json:"user,omitempty"`
+	InvoicePayload string `json:"invoice_payload,omitempty"`
+}
+
+// StarTransaction describes a Telegram Star transaction.
+type StarTransaction struct {
+	ID       string              `json:"id"`
+	Amount   int                 `json:"amount"`
+	Date     int64               `json:"date"`
+	Source   *TransactionPartner `json:"source,omitempty"`
+	Receiver *TransactionPartner `json:"receiver,omitempty"`
+}
+
+// StarTransactions contains a list of Telegram Star transactions.
+type StarTransactions struct {
+	Transactions []StarTransaction `json:"transactions"`
+}
+
+// StarAmount describes an amount of Telegram Stars.
+type StarAmount struct {
+	Amount         int `json:"amount"`
+	NanostarAmount int `json:"nanostar_amount,omitempty"`
+}
+
+// InlineKeyboardButton represents one button of an inline keyboard.
+type InlineKeyboardButton struct {
+	Text         string `json:"text"`
+	URL          string `json:"url,omitempty"`
+	CallbackData string `json:"callback_data,omitempty"`
+	Pay          bool   `json:"pay,omitempty"`
+}
+
+// InlineKeyboardMarkup represents an inline keyboard attached to a message.
+type InlineKeyboardMarkup struct {
+	InlineKeyboard [][]InlineKeyboardButton `json:"inline_keyboard"`
+}
+
+// KeyboardButton represents one button of a reply keyboard.
+type KeyboardButton struct {
+	Text            string `json:"text"`
+	RequestContact  bool   `json:"request_contact,omitempty"`
+	RequestLocation bool   `json:"request_location,omitempty"`
+}
+
+// ReplyKeyboardMarkup represents a custom keyboard with reply options.
+type ReplyKeyboardMarkup struct {
+	Keyboard              [][]KeyboardButton `json:"keyboard"`
+	IsPersistent          bool               `json:"is_persistent,omitempty"`
+	ResizeKeyboard        bool               `json:"resize_keyboard,omitempty"`
+	OneTimeKeyboard       bool               `json:"one_time_keyboard,omitempty"`
+	InputFieldPlaceholder string             `json:"input_field_placeholder,omitempty"`
+}
+
+// ReplyKeyboardRemove requests clients to remove the custom keyboard.
+type ReplyKeyboardRemove struct {
+	RemoveKeyboard bool `json:"remove_keyboard"`
+	Selective      bool `json:"selective,omitempty"`
+}
+
+// ForceReply displays a reply interface to the user.
+type ForceReply struct {
+	ForceReply            bool   `json:"force_reply"`
+	InputFieldPlaceholder string `json:"input_field_placeholder,omitempty"`
+	Selective             bool   `json:"selective,omitempty"`
+}
+
+// MessageID represents a unique message identifier.
+type MessageID struct {
+	MessageID int64 `json:"message_id"`
+}
+
+// MessageOrigin describes the origin of a forwarded message.
+type MessageOrigin struct {
+	Type       string `json:"type"` // user, chat, channel
+	Date       int64  `json:"date"`
+	SenderUser *User  `json:"sender_user,omitempty"`
+	Chat       *Chat  `json:"chat,omitempty"`
+	MessageID  int64  `json:"message_id,omitempty"`
+}
+
+// Message represents a Telegram message.
+type Message struct {
+	MessageID         int64                 `json:"message_id"`
+	From              *User                 `json:"from,omitempty"`
+	Date              int64                 `json:"date"`
+	Chat              Chat                  `json:"chat"`
+	EditDate          int64                 `json:"edit_date,omitempty"`
+	ForwardOrigin     *MessageOrigin        `json:"forward_origin,omitempty"`
+	ReplyToMessage    *Message              `json:"reply_to_message,omitempty"`
+	Text              string                `json:"text,omitempty"`
+	Entities          []MessageEntity       `json:"entities,omitempty"`
+	Caption           string                `json:"caption,omitempty"`
+	CaptionEntities   []MessageEntity       `json:"caption_entities,omitempty"`
+	Photo             []PhotoSize           `json:"photo,omitempty"`
+	Document          *Document             `json:"document,omitempty"`
+	Audio             *Audio                `json:"audio,omitempty"`
+	Video             *Video                `json:"video,omitempty"`
+	Voice             *Voice                `json:"voice,omitempty"`
+	Animation         *Animation            `json:"animation,omitempty"`
+	Sticker           *Sticker              `json:"sticker,omitempty"`
+	Location          *Location             `json:"location,omitempty"`
+	Contact           *Contact              `json:"contact,omitempty"`
+	Poll              *Poll                 `json:"poll,omitempty"`
+	Invoice           *Invoice              `json:"invoice,omitempty"`
+	SuccessfulPayment *SuccessfulPayment    `json:"successful_payment,omitempty"`
+	RefundedPayment   *RefundedPayment      `json:"refunded_payment,omitempty"`
+	PinnedMessage     *Message              `json:"pinned_message,omitempty"`
+	NewChatMembers    []User                `json:"new_chat_members,omitempty"`
+	LeftChatMember    *User                 `json:"left_chat_member,omitempty"`
+	MediaGroupID      string                `json:"media_group_id,omitempty"`
+	ReplyMarkup       *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+}
+
+// CallbackQuery represents an incoming callback query from an inline keyboard button.
+type CallbackQuery struct {
+	ID           string   `json:"id"`
+	From         User     `json:"from"`
+	Message      *Message `json:"message,omitempty"`
+	ChatInstance string   `json:"chat_instance"`
+	Data         string   `json:"data,omitempty"`
+}
+
+// Update represents an incoming update from Telegram.
+type Update struct {
+	UpdateID         int64              `json:"update_id"`
+	Message          *Message           `json:"message,omitempty"`
+	EditedMessage    *Message           `json:"edited_message,omitempty"`
+	ChannelPost      *Message           `json:"channel_post,omitempty"`
+	EditedChannel    *Message           `json:"edited_channel_post,omitempty"`
+	CallbackQuery    *CallbackQuery     `json:"callback_query,omitempty"`
+	PreCheckoutQuery *PreCheckoutQuery  `json:"pre_checkout_query,omitempty"`
+	Poll             *Poll              `json:"poll,omitempty"`
+	PollAnswer       *PollAnswer        `json:"poll_answer,omitempty"`
+	MyChatMember     *ChatMemberUpdated `json:"my_chat_member,omitempty"`
+	ChatMember       *ChatMemberUpdated `json:"chat_member,omitempty"`
+}
+
+// UpdateType returns the Telegram update type name matching allowed_updates filters.
+func (u *Update) UpdateType() string {
+	switch {
+	case u.Message != nil:
+		return "message"
+	case u.EditedMessage != nil:
+		return "edited_message"
+	case u.ChannelPost != nil:
+		return "channel_post"
+	case u.EditedChannel != nil:
+		return "edited_channel_post"
+	case u.CallbackQuery != nil:
+		return "callback_query"
+	case u.PreCheckoutQuery != nil:
+		return "pre_checkout_query"
+	case u.Poll != nil:
+		return "poll"
+	case u.PollAnswer != nil:
+		return "poll_answer"
+	case u.MyChatMember != nil:
+		return "my_chat_member"
+	case u.ChatMember != nil:
+		return "chat_member"
+	default:
+		return "unknown"
+	}
+}
+
+// File represents a file ready to be downloaded via /file/bot<TOKEN>/<file_path>.
+type File struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileSize     int64  `json:"file_size,omitempty"`
+	FilePath     string `json:"file_path,omitempty"`
+}
+
+// WebhookInfo describes the current status of a webhook.
+type WebhookInfo struct {
+	URL                  string   `json:"url"`
+	HasCustomCertificate bool     `json:"has_custom_certificate"`
+	PendingUpdateCount   int      `json:"pending_update_count"`
+	LastErrorDate        int64    `json:"last_error_date,omitempty"`
+	LastErrorMessage     string   `json:"last_error_message,omitempty"`
+	MaxConnections       int      `json:"max_connections,omitempty"`
+	AllowedUpdates       []string `json:"allowed_updates,omitempty"`
+}
+
+// BotCommand represents a bot command.
+type BotCommand struct {
+	Command     string `json:"command"`
+	Description string `json:"description"`
+}
+
+// BotDescription represents the bot's description.
+type BotDescription struct {
+	Description string `json:"description"`
+}
+
+// BotShortDescription represents the bot's short description.
+type BotShortDescription struct {
+	ShortDescription string `json:"short_description"`
+}
+
+// ExtractEntities parses basic Telegram entities (bot_command, mention, hashtag, url)
+// using UTF-16 code unit offsets as mandated by the Telegram Bot API specification.
+func ExtractEntities(text string) []MessageEntity {
+	if text == "" {
+		return nil
+	}
+	var entities []MessageEntity
+	utf16Offset := 0
+	i := 0
+	for i < len(text) {
+		r := rune(text[i])
+		if r >= 0x80 {
+			// Decode full rune
+			for _, rr := range text[i:] {
+				r = rr
+				break
+			}
+		}
+		if i == 0 || text[i-1] == ' ' || text[i-1] == '\n' || text[i-1] == '\t' {
+			end := i
+			for end < len(text) && text[end] != ' ' && text[end] != '\n' && text[end] != '\t' {
+				end++
+			}
+			token := text[i:end]
+			tokenUTF16Len := len(utf16.Encode([]rune(token)))
+			switch {
+			case i == 0 && strings.HasPrefix(token, "/") && len(token) > 1:
+				entities = append(entities, MessageEntity{
+					Type:   "bot_command",
+					Offset: utf16Offset,
+					Length: tokenUTF16Len,
+				})
+			case strings.HasPrefix(token, "@") && len(token) > 1:
+				entities = append(entities, MessageEntity{
+					Type:   "mention",
+					Offset: utf16Offset,
+					Length: tokenUTF16Len,
+				})
+			case strings.HasPrefix(token, "#") && len(token) > 1:
+				entities = append(entities, MessageEntity{
+					Type:   "hashtag",
+					Offset: utf16Offset,
+					Length: tokenUTF16Len,
+				})
+			case strings.HasPrefix(token, "http://") || strings.HasPrefix(token, "https://"):
+				entities = append(entities, MessageEntity{
+					Type:   "url",
+					Offset: utf16Offset,
+					Length: tokenUTF16Len,
+				})
+			}
+		}
+		// Advance one rune
+		runeLen := len(string(r))
+		utf16Offset += len(utf16.Encode([]rune{r}))
+		i += runeLen
+	}
+	return entities
+}
+
+// OK creates a successful Telegram APIResponse.
+func OK(result any) APIResponse {
+	return APIResponse{OK: true, Result: result}
+}
+
+// Err creates an error Telegram APIResponse.
+func Err(code int, description string) APIResponse {
+	return APIResponse{OK: false, ErrorCode: code, Description: description}
+}
+
+// ErrWithRetry creates an error Telegram APIResponse with retry_after.
+func ErrWithRetry(code int, description string, retryAfter int) APIResponse {
+	return APIResponse{
+		OK:          false,
+		ErrorCode:   code,
+		Description: description,
+		Parameters:  &ResponseParameters{RetryAfter: retryAfter},
+	}
+}
+
+// MustMarshalJSON serializes v to compact JSON string, returning "{}" on error.
+func MustMarshalJSON(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}

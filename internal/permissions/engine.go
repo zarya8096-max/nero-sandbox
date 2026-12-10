@@ -1,0 +1,149 @@
+package permissions
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/zarya8096-max/nero-sandbox/internal/storage"
+)
+
+// Action represents a privileged or standard chat action checked by the permission engine.
+type Action string
+
+const (
+	ActionSendMessage    Action = "send_message"
+	ActionDeleteMessage  Action = "delete_message"
+	ActionPinMessage     Action = "pin_message"
+	ActionBanMember      Action = "ban_member"
+	ActionRestrictMember Action = "restrict_member"
+	ActionPromoteMember  Action = "promote_member"
+	ActionPostChannel    Action = "post_channel"
+)
+
+// Engine enforces real Telegram group, supergroup, channel, and bot privacy mode rules.
+type Engine struct {
+	store *storage.Store
+}
+
+// NewEngine creates a Permission Engine backed by storage.
+func NewEngine(store *storage.Store) *Engine {
+	return &Engine{store: store}
+}
+
+// CheckBotAction validates whether a bot is permitted to perform an action in chat.
+func (e *Engine) CheckBotAction(ctx context.Context, bot *storage.BotRecord, chat *storage.ChatRecord, action Action) error {
+	if chat.Type == "private" {
+		// In private chats, check if target user blocked/banned the bot or is banned
+		if u, err := e.store.GetUserByID(ctx, chat.ID); err == nil && u.IsBanned {
+			return fmt.Errorf("Forbidden: bot was blocked by the user")
+		}
+		return nil
+	}
+
+	member, err := e.store.GetChatMember(ctx, chat.ID, bot.ID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("Forbidden: bot is not a member of the %s chat", chat.Type)
+		}
+		return err
+	}
+	if member.Status == "kicked" || member.Status == "left" {
+		return fmt.Errorf("Forbidden: bot was kicked or left the %s chat", chat.Type)
+	}
+
+	if chat.Type == "channel" {
+		if member.Status != "creator" && member.Status != "administrator" {
+			return fmt.Errorf("Forbidden: bot is not an administrator of the channel")
+		}
+		if action == ActionSendMessage || action == ActionPostChannel {
+			if member.Status != "creator" && !member.CanPostMessages {
+				return fmt.Errorf("Bad Request: need administrator rights in the channel chat (can_post_messages)")
+			}
+		}
+	}
+
+	switch action {
+	case ActionSendMessage:
+		if member.Status == "restricted" && !member.CanSendMessages {
+			return fmt.Errorf("Bad Request: have no rights to send a message")
+		}
+	case ActionDeleteMessage:
+		if member.Status != "creator" && !(member.Status == "administrator" && member.CanDeleteMessages) {
+			return fmt.Errorf("Bad Request: message can't be deleted (missing can_delete_messages)")
+		}
+	case ActionPinMessage:
+		if member.Status != "creator" && !(member.Status == "administrator" && member.CanPinMessages) {
+			return fmt.Errorf("Bad Request: not enough rights to manage pinned messages in the chat")
+		}
+	case ActionBanMember, ActionRestrictMember:
+		if member.Status != "creator" && !(member.Status == "administrator" && member.CanRestrictMembers) {
+			return fmt.Errorf("Bad Request: not enough rights to restrict/unrestrict chat member")
+		}
+	case ActionPromoteMember:
+		if member.Status != "creator" && !(member.Status == "administrator" && member.CanPromoteMembers) {
+			return fmt.Errorf("Bad Request: not enough rights to promote chat member")
+		}
+	}
+	return nil
+}
+
+// CheckUserCanSend validates whether a virtual user can send a message to a chat.
+func (e *Engine) CheckUserCanSend(ctx context.Context, user *storage.UserRecord, chat *storage.ChatRecord) error {
+	if user.IsBanned {
+		return fmt.Errorf("user %d is globally banned in sandbox", user.ID)
+	}
+	if chat.Type == "private" {
+		return nil
+	}
+	member, err := e.store.GetChatMember(ctx, chat.ID, user.ID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("user %d is not a member of chat %d", user.ID, chat.ID)
+		}
+		return err
+	}
+	if member.Status == "kicked" || member.Status == "left" {
+		return fmt.Errorf("user %d cannot send messages (status: %s)", user.ID, member.Status)
+	}
+	if chat.Type == "channel" && member.Status != "creator" && !(member.Status == "administrator" && member.CanPostMessages) {
+		return fmt.Errorf("user %d lacks channel posting permission", user.ID)
+	}
+	if member.Status == "restricted" && !member.CanSendMessages {
+		return fmt.Errorf("user %d is restricted from sending messages in chat %d", user.ID, chat.ID)
+	}
+	return nil
+}
+
+// ShouldBotReceiveGroupMessage enforces Telegram Bot Privacy Mode in groups/supergroups.
+// When privacy_mode is enabled (default), non-admin bots only see:
+// - slash commands (/cmd or /cmd@botusername)
+// - replies to the bot's own messages
+// - @botusername mentions
+// - service messages
+// When privacy_mode is disabled OR the bot is an administrator/creator, it receives all messages.
+func (e *Engine) ShouldBotReceiveGroupMessage(ctx context.Context, bot *storage.BotRecord, chat *storage.ChatRecord, text string, isReplyToBot bool) bool {
+	if chat.Type == "private" || chat.Type == "channel" {
+		return true
+	}
+	member, err := e.store.GetChatMember(ctx, chat.ID, bot.ID)
+	if err != nil || member.Status == "kicked" || member.Status == "left" {
+		return false
+	}
+	if !bot.PrivacyMode || member.Status == "administrator" || member.Status == "creator" {
+		return true
+	}
+	trimmed := strings.TrimSpace(text)
+	if strings.HasPrefix(trimmed, "/") {
+		return true
+	}
+	if isReplyToBot {
+		return true
+	}
+	if bot.Username != "" && strings.Contains(strings.ToLower(text), "@"+strings.ToLower(bot.Username)) {
+		return true
+	}
+	return false
+}
