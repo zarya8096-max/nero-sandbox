@@ -399,13 +399,90 @@ input:focus, select:focus, textarea:focus {
   border: 1px solid var(--border-strong);
   color: var(--accent);
 }
-.invoice-card, .poll-card {
+.invoice-card, .poll-card, .checklist-card, .paid-media-card, .widget-card {
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   padding: 8px;
   margin-top: 6px;
   background: var(--bg-panel);
   min-width: 240px;
+}
+.msg-bubble.ephemeral {
+  border-style: dashed;
+  border-color: var(--warn);
+}
+.rich-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  white-space: normal;
+}
+.rich-heading {
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 2px 0;
+}
+.rich-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.rich-table th, .rich-table td {
+  border: 1px solid var(--border-strong);
+  padding: 4px 7px;
+  text-align: left;
+}
+.rich-table th {
+  background: var(--bg-surface);
+  font-weight: 600;
+}
+.rich-code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  background: var(--bg-app);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  overflow-x: auto;
+  margin: 0;
+  white-space: pre;
+}
+.rich-math {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 5px 8px;
+  background: var(--bg-surface);
+  border-left: 2px solid var(--accent);
+}
+.rich-quote {
+  border-left: 2px solid var(--border-strong);
+  padding-left: 8px;
+  color: var(--text-secondary);
+  margin: 0;
+}
+.rich-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.checklist-task {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 0;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+.checklist-task.done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+.widget-frame {
+  width: 100%;
+  min-height: 120px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #ffffff;
+  margin-top: 4px;
 }
 .poll-opt {
   display: flex;

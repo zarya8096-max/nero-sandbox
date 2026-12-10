@@ -249,6 +249,11 @@ func (s *Service) ChatRecordToTelegram(ctx context.Context, c *storage.ChatRecor
 			}
 		}
 	}
+	if c.CommunityID != "" {
+		if com, err := s.Store.GetCommunity(ctx, c.CommunityID); err == nil {
+			tc.Community = &telegram.Community{ID: com.ID, Title: com.Title, Description: com.Description}
+		}
+	}
 	return tc
 }
 
@@ -491,7 +496,17 @@ func (s *Service) SendUserMessage(ctx context.Context, in SendUserMessageInput) 
 			_ = s.Store.MarkBotUserStarted(ctx, b.ID, user.ID)
 		}
 		isReplyToThisBot := replyToBotID == b.ID
-		if !s.Permissions.ShouldBotReceiveGroupMessage(ctx, b, chat, in.Text, isReplyToThisBot) {
+		deliver := s.Permissions.ShouldBotReceiveGroupMessage(ctx, b, chat, in.Text, isReplyToThisBot)
+		// Bot API 10.0 Guest Mode: allow @botusername mentions in groups even if bot is not a member!
+		if !deliver && (chat.Type == "group" || chat.Type == "supergroup") && b.Username != "" {
+			var st telegram.BotSettings
+			if json.Unmarshal([]byte(b.SettingsJSON), &st) == nil && st.GuestModeEnabled {
+				if strings.Contains(strings.ToLower(in.Text), "@"+strings.ToLower(b.Username)) {
+					deliver = true
+				}
+			}
+		}
+		if !deliver {
 			continue
 		}
 		var upd telegram.Update
@@ -586,6 +601,12 @@ func (s *Service) ClickInlineButton(ctx context.Context, in ClickButtonInput) (*
 		Message:      &tgMsg,
 		ChatInstance: fmt.Sprintf("nero_chat_%d", in.ChatID),
 		Data:         data,
+	}
+	// Bot API 10.5 callback_query_mode == "inline_message_id" omits Message and sets InlineMessageID!
+	var botSt telegram.BotSettings
+	if json.Unmarshal([]byte(bot.SettingsJSON), &botSt) == nil && botSt.CallbackQueryMode == "inline_message_id" {
+		cb.Message = nil
+		cb.InlineMessageID = fmt.Sprintf("im_%d_%d", in.ChatID, in.MessageID)
 	}
 	if _, err := s.EnqueueUpdate(ctx, bot, telegram.Update{CallbackQuery: &cb}); err != nil {
 		return nil, err

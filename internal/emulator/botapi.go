@@ -462,7 +462,9 @@ func (s *Service) handleBotAPI(w http.ResponseWriter, r *http.Request) {
 func (s *Service) dispatchBotMethod(ctx context.Context, bot *storage.BotRecord, method string, p *apiRequestParams) (int, telegram.APIResponse) {
 	switch strings.ToLower(method) {
 	case "getme":
-		return 200, telegram.OK(BotToTelegramUser(bot, true))
+		return 200, telegram.OK(BotToFullInfo(bot))
+	case "logout", "close":
+		return 200, telegram.OK(true)
 
 	case "getupdates":
 		return s.apiGetUpdates(ctx, bot, p)
@@ -607,6 +609,116 @@ func (s *Service) dispatchBotMethod(ctx context.Context, bot *storage.BotRecord,
 		return s.apiSetForumTopicClosed(ctx, bot, p, false)
 	case "sendmessagedraft":
 		return s.apiSendMessageDraft(ctx, bot, p)
+
+	// Bot API 10.1–10.5 Rich Messages, Widgets, Ephemeral Messages & Settings
+	case "setmysettings":
+		return s.apiSetMySettings(ctx, bot, p)
+	case "setmyname":
+		return s.apiSetMyName(ctx, bot, p)
+	case "getmyname":
+		return s.apiGetMyName(bot)
+	case "setchatmenubutton":
+		return s.apiSetChatMenuButton(ctx, bot, p)
+	case "getchatmenubutton":
+		return s.apiGetChatMenuButton(bot)
+	case "setmydefaultadministratorrights":
+		return s.apiSetMyDefaultAdministratorRights(ctx, bot, p)
+	case "getmydefaultadministratorrights":
+		return s.apiGetMyDefaultAdministratorRights(bot)
+	case "sendrichmessage":
+		return s.apiSendRichMessage(ctx, bot, p)
+	case "sendrichmessagedraft":
+		return s.apiSendRichMessageDraft(ctx, bot, p)
+	case "editmessagerichmessage":
+		return s.apiEditMessageRichMessage(ctx, bot, p)
+	case "sendwidget":
+		return s.apiSendWidget(ctx, bot, p)
+	case "editephemeralmessagetext":
+		return s.apiEditEphemeralMessageText(ctx, bot, p)
+	case "editephemeralmessagecaption":
+		return s.apiEditEphemeralMessageCaption(ctx, bot, p)
+	case "editephemeralmessagemedia":
+		return s.apiEditEphemeralMessageMedia(ctx, bot, p)
+	case "editephemeralmessagereplymarkup":
+		return s.apiEditEphemeralMessageReplyMarkup(ctx, bot, p)
+	case "deleteephemeralmessage":
+		return s.apiDeleteEphemeralMessage(ctx, bot, p)
+
+	// Bot API 7.x–10.2 Checklists, Paid Media, Gifts, Business, Prepared Inline, WebApp
+	case "sendchecklist":
+		return s.apiSendChecklist(ctx, bot, p)
+	case "editmessagechecklist":
+		return s.apiEditMessageChecklist(ctx, bot, p)
+	case "sendpaidmedia":
+		return s.apiSendPaidMedia(ctx, bot, p)
+	case "getavailablegifts":
+		return s.apiGetAvailableGifts()
+	case "sendgift":
+		return s.apiSendGift(ctx, bot, p)
+	case "getbusinessconnection":
+		return s.apiGetBusinessConnection(ctx, bot, p)
+	case "readbusinessmessage":
+		return s.apiReadBusinessMessage(ctx, bot, p)
+	case "deletebusinessmessages":
+		return s.apiDeleteBusinessMessages(ctx, bot, p)
+	case "setbusinessaccountname":
+		return s.apiSetBusinessAccountField(ctx, bot, p, "name")
+	case "setbusinessaccountbio":
+		return s.apiSetBusinessAccountField(ctx, bot, p, "bio")
+	case "setbusinessaccountusername":
+		return s.apiSetBusinessAccountField(ctx, bot, p, "username")
+	case "getbusinessaccountstarbalance":
+		return s.apiGetBusinessAccountStarBalance(ctx, bot, p)
+	case "savepreparedinlinemessage":
+		return s.apiSavePreparedInlineMessage(ctx, bot, p)
+	case "answerwebappquery":
+		return s.apiAnswerWebAppQuery(ctx, bot, p)
+
+	// Extended standard Bot API methods
+	case "senddice":
+		return s.apiSendDice(ctx, bot, p)
+	case "sendvenue":
+		return s.apiSendVenue(ctx, bot, p)
+	case "sendvideonote":
+		return s.apiSendVideoNote(ctx, bot, p)
+	case "editmessagemedia":
+		return s.apiEditMessageMedia(ctx, bot, p)
+	case "editmessagelivelocation":
+		return s.apiEditOrStopLiveLocation(ctx, bot, p, false)
+	case "stopmessagelivelocation":
+		return s.apiEditOrStopLiveLocation(ctx, bot, p, true)
+	case "unpinallchatmessages":
+		return s.apiUnpinChatMessage(ctx, bot, p)
+	case "leavechat":
+		return s.apiLeaveChat(ctx, bot, p)
+	case "setchattitle":
+		return s.apiSetChatField(ctx, bot, p, "title")
+	case "setchatdescription":
+		return s.apiSetChatField(ctx, bot, p, "description")
+	case "setchatpermissions":
+		return s.apiSetChatField(ctx, bot, p, "permissions")
+	case "setchatadministratorcustomtitle":
+		return s.apiSetChatAdminCustomTitle(ctx, bot, p)
+	case "exportchatinvitelink":
+		return s.apiCreateOrExportInviteLink(ctx, bot, p, true)
+	case "createchatinvitelink":
+		return s.apiCreateOrExportInviteLink(ctx, bot, p, false)
+	case "revokechatinvitelink":
+		return s.apiRevokeInviteLink(ctx, bot, p)
+	case "approvechatjoinrequest":
+		return s.apiHandleJoinRequest(ctx, bot, p, true)
+	case "declinechatjoinrequest":
+		return s.apiHandleJoinRequest(ctx, bot, p, false)
+	case "getuserprofilephotos":
+		return s.apiGetUserProfilePhotos(ctx, bot, p)
+	case "getuserchatboosts":
+		return 200, telegram.OK(telegram.UserChatBoosts{Boosts: []map[string]any{}})
+	case "editforumtopic":
+		return s.apiEditForumTopic(ctx, bot, p)
+	case "deleteforumtopic":
+		return s.apiDeleteForumTopic(ctx, bot, p)
+	case "unpinallforumtopicmessages":
+		return 200, telegram.OK(true)
 
 	default:
 		return 404, telegram.Err(404, fmt.Sprintf("Not Found: method %q is not implemented in Nero Sandbox (see docs/API_COMPATIBILITY.md)", method))
@@ -786,17 +898,22 @@ func (s *Service) persistBotMessage(ctx context.Context, bot *storage.BotRecord,
 	tm.Chat = s.ChatRecordToTelegram(ctx, chat)
 
 	rec := &storage.MessageRecord{
-		ProjectID:       bot.ProjectID,
-		BotID:           bot.ID,
-		ChatID:          chat.ID,
-		FromUserID:      bot.ID,
-		IsFromBot:       true,
-		Text:            tm.Text,
-		Caption:         tm.Caption,
-		MediaType:       mediaType,
-		FileID:          fileID,
-		ReplyMarkupJSON: replyMarkupRaw,
-		PayloadJSON:     "{}",
+		ProjectID:          bot.ProjectID,
+		BotID:              bot.ID,
+		ChatID:             chat.ID,
+		FromUserID:         bot.ID,
+		IsFromBot:          true,
+		Text:               tm.Text,
+		Caption:            tm.Caption,
+		MediaType:          mediaType,
+		FileID:             fileID,
+		ReplyMarkupJSON:    replyMarkupRaw,
+		PayloadJSON:        "{}",
+		IsEphemeral:        tm.IsEphemeral,
+		EphemeralMessageID: tm.EphemeralMessageID,
+	}
+	if tm.ReceiverUser != nil {
+		rec.ReceiverUserID = tm.ReceiverUser.ID
 	}
 	if tm.ReplyToMessage != nil {
 		rec.ReplyToMsgID = tm.ReplyToMessage.MessageID
@@ -920,6 +1037,10 @@ func (s *Service) apiSendMessage(ctx context.Context, bot *storage.BotRecord, p 
 	if err := s.attachReplyTo(ctx, chat.ID, p, &tm); err != nil {
 		return 400, telegram.Err(400, err.Error())
 	}
+	if _, _, _, err := s.attachEphemeralTarget(ctx, chat, p, &tm); err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
+	tm.BusinessConnectionID = p.getString("business_connection_id")
 
 	saved, err := s.persistBotMessage(ctx, bot, chat, tm, "", "", rawMarkup)
 	if err != nil {
@@ -952,7 +1073,7 @@ func (s *Service) apiEditMessageText(ctx context.Context, bot *storage.BotRecord
 		return 400, telegram.Err(400, "Bad Request: message is too long")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
-	if err != nil || rec.Deleted {
+	if err != nil || rec.Deleted || rec.IsEphemeral {
 		return 400, telegram.Err(400, "Bad Request: message to edit not found")
 	}
 	if s.Fidelity().EnforceEditOwnershipAndType {
@@ -1002,7 +1123,7 @@ func (s *Service) apiEditMessageCaption(ctx context.Context, bot *storage.BotRec
 		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
-	if err != nil || rec.Deleted {
+	if err != nil || rec.Deleted || rec.IsEphemeral {
 		return 400, telegram.Err(400, "Bad Request: message to edit not found")
 	}
 	if s.Fidelity().EnforceEditOwnershipAndType && (!rec.IsFromBot || rec.BotID != bot.ID) {
@@ -1051,7 +1172,7 @@ func (s *Service) apiEditMessageReplyMarkup(ctx context.Context, bot *storage.Bo
 		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
-	if err != nil || rec.Deleted {
+	if err != nil || rec.Deleted || rec.IsEphemeral {
 		return 400, telegram.Err(400, "Bad Request: message to edit not found")
 	}
 	var tm telegram.Message
@@ -1077,7 +1198,7 @@ func (s *Service) apiDeleteMessage(ctx context.Context, bot *storage.BotRecord, 
 		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
-	if err != nil || rec.Deleted {
+	if err != nil || rec.Deleted || rec.IsEphemeral {
 		return 400, telegram.Err(400, "Bad Request: message to delete not found")
 	}
 	// Real Telegram 48-hour deletion window check
@@ -1292,6 +1413,10 @@ func (s *Service) apiSendMedia(ctx context.Context, bot *storage.BotRecord, p *a
 	if err := s.attachReplyTo(ctx, chat.ID, p, &tm); err != nil {
 		return 400, telegram.Err(400, err.Error())
 	}
+	if _, _, _, err := s.attachEphemeralTarget(ctx, chat, p, &tm); err != nil {
+		return 400, telegram.Err(400, err.Error())
+	}
+	tm.BusinessConnectionID = p.getString("business_connection_id")
 
 	switch mediaType {
 	case "photo":

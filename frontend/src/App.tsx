@@ -6,20 +6,27 @@ import type {
   CallbackQueryRecord,
   ChatMemberRecord,
   ChatRecord,
+  ChecklistData,
+  DiceData,
   FaultRule,
   FidelityConfig,
   InlineButton,
   InvoiceRecord,
   LiveEvent,
   MessageRecord,
+  PaidMediaInfoData,
   PollData,
   Project,
+  RichMessageBlock,
+  RichMessageData,
   ScenarioRecord,
   SnapshotRecord,
   TestRunRecord,
   UpdateRecord,
   UserRecord,
-  WebhookDeliveryRecord
+  VenueData,
+  WebhookDeliveryRecord,
+  WidgetData
 } from './types';
 
 type LeftTab = 'bots' | 'users' | 'chats' | 'scenarios' | 'faults' | 'payments' | 'settings';
@@ -35,6 +42,70 @@ function prettyJSON(raw: string | unknown): string {
     }
   }
   return JSON.stringify(raw, null, 2);
+}
+
+function renderRichBlock(block: RichMessageBlock, idx: number): React.ReactNode {
+  const bType = block['@type'] || block.type || 'RichBlockParagraph';
+  if (bType === 'RichBlockSectionHeading') {
+    const size = block.level === 1 ? 16 : block.level === 2 ? 14 : 13;
+    return <div key={idx} className="rich-heading" style={{ fontSize: size }}>{block.text}</div>;
+  }
+  if (bType === 'RichBlockTable' && Array.isArray(block.rows) && block.rows.length > 0) {
+    const [head, ...body] = block.rows;
+    return (
+      <table key={idx} className="rich-table">
+        <thead>
+          <tr>{head.map((c, cIdx) => <th key={cIdx}>{c}</th>)}</tr>
+        </thead>
+        {body.length > 0 && (
+          <tbody>
+            {body.map((row, rIdx) => (
+              <tr key={rIdx}>{row.map((c, cIdx) => <td key={cIdx}>{c}</td>)}</tr>
+            ))}
+          </tbody>
+        )}
+      </table>
+    );
+  }
+  if (bType === 'RichBlockPreformatted') {
+    return (
+      <pre key={idx} className="rich-code">
+        {block.language ? <div style={{ color: 'var(--text-muted)', fontSize: 10, marginBottom: 3 }}>{block.language}</div> : null}
+        <code>{block.text}</code>
+      </pre>
+    );
+  }
+  if (bType === 'RichBlockList' && Array.isArray(block.items)) {
+    return (
+      <ul key={idx} className="rich-list">
+        {block.items.map((it, iIdx) => (
+          <li key={iIdx}>{typeof it === 'string' ? it : it.text}</li>
+        ))}
+      </ul>
+    );
+  }
+  if (bType === 'RichBlockChecklist' && Array.isArray(block.items)) {
+    return (
+      <div key={idx}>
+        {block.items.map((it, iIdx) => {
+          const item = typeof it === 'string' ? { text: it, done: false } : it;
+          return (
+            <div key={iIdx} className={`checklist-task ${item.done ? 'done' : ''}`}>
+              <span>{item.done ? '☑' : '☐'}</span>
+              <span>{item.text}</span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+  if (bType === 'RichBlockMath') {
+    return <div key={idx} className="rich-math">{block.text}</div>;
+  }
+  if (bType === 'RichBlockBlockQuotation') {
+    return <blockquote key={idx} className="rich-quote">{block.text}</blockquote>;
+  }
+  return <div key={idx}>{block.text || ''}</div>;
 }
 
 const DEFAULT_SCENARIO_YAML = `name: Onboarding smoke test
@@ -399,6 +470,35 @@ export const App: React.FC = () => {
       await loadMessages(projectId, activeChatId, msgSearch);
     } catch (err) {
       showToast('Poll vote error: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const handleToggleChecklistTask = async (chatId: number, messageId: number, taskId: number) => {
+    try {
+      await api.post('/api/v1/checklists/toggle', {
+        chat_id: chatId,
+        message_id: messageId,
+        task_id: taskId,
+        user_id: activeUserId
+      });
+      await loadMessages(projectId, activeChatId, msgSearch);
+    } catch (err) {
+      showToast('Checklist toggle error: ' + (err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const handlePurchasePaidMedia = async (chatId: number, messageId: number) => {
+    try {
+      await api.post('/api/v1/paid-media/purchase', {
+        chat_id: chatId,
+        message_id: messageId,
+        user_id: activeUserId
+      });
+      showToast('Unlocked paid media (virtual Stars deducted)');
+      await loadWorkspace(projectId);
+      await loadMessages(projectId, activeChatId, msgSearch);
+    } catch (err) {
+      showToast('Paid media unlock failed: ' + (err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -1022,7 +1122,21 @@ export const App: React.FC = () => {
             )}
 
             {messages.map((m) => {
-              let parsedPayload: { poll?: PollData; invoice?: { title: string; description: string; currency: string; total_amount: number }; reply_markup?: { inline_keyboard?: InlineButton[][] }; reply_to_message?: { message_id: number; text?: string } } = {};
+              let parsedPayload: {
+                is_ephemeral?: boolean;
+                ephemeral_message_id?: number;
+                receiver_user?: { id: number; first_name?: string; username?: string };
+                rich_message?: RichMessageData;
+                widget?: WidgetData;
+                checklist?: ChecklistData;
+                paid_media?: PaidMediaInfoData;
+                dice?: DiceData;
+                venue?: VenueData;
+                poll?: PollData;
+                invoice?: { title: string; description: string; currency: string; total_amount: number };
+                reply_markup?: { inline_keyboard?: InlineButton[][] };
+                reply_to_message?: { message_id: number; text?: string };
+              } = {};
               try {
                 parsedPayload = JSON.parse(m.payload_json);
               } catch {
@@ -1030,10 +1144,19 @@ export const App: React.FC = () => {
               }
               const inlineKb = parsedPayload.reply_markup?.inline_keyboard;
               const matchedInvoice = m.media_type === 'invoice' ? invoices.find((inv) => inv.message_id === m.message_id && inv.chat_id === m.chat_id) : undefined;
+              const isEphemeral = Boolean(m.is_ephemeral || parsedPayload.is_ephemeral);
+              const ephemTarget = m.receiver_user_id || parsedPayload.receiver_user?.id;
 
               return (
                 <div key={m.id} className={`msg-wrap ${m.is_from_bot ? 'bot' : 'user'}`}>
-                  <div className={`msg-bubble ${m.deleted ? 'deleted' : ''}`}>
+                  <div className={`msg-bubble ${m.deleted ? 'deleted' : ''} ${isEphemeral ? 'ephemeral' : ''}`}>
+                    {isEphemeral && (
+                      <div style={{ marginBottom: 4 }}>
+                        <span className="badge warn">
+                          Ephemeral{ephemTarget ? ` → User #${ephemTarget}` : ''}
+                        </span>
+                      </div>
+                    )}
                     {parsedPayload.reply_to_message && (
                       <div style={{ borderLeft: '2px solid var(--accent)', paddingLeft: 6, marginBottom: 4, fontSize: 11.5, color: 'var(--text-secondary)' }}>
                         Reply to #{parsedPayload.reply_to_message.message_id}: {parsedPayload.reply_to_message.text?.slice(0, 60)}
@@ -1041,7 +1164,16 @@ export const App: React.FC = () => {
                     )}
                     {m.deleted ? '[Message deleted]' : (
                       <>
-                        {m.text && <div>{m.text}</div>}
+                        {parsedPayload.rich_message && Array.isArray(parsedPayload.rich_message.blocks) ? (
+                          <div className="rich-doc">
+                            <span className="badge accent" style={{ alignSelf: 'flex-start' }}>
+                              Rich Message ({parsedPayload.rich_message.format})
+                            </span>
+                            {parsedPayload.rich_message.blocks.map((blk, bIdx) => renderRichBlock(blk, bIdx))}
+                          </div>
+                        ) : (
+                          m.text && !parsedPayload.checklist && !parsedPayload.widget && !parsedPayload.dice && !parsedPayload.venue && <div>{m.text}</div>
+                        )}
                         {m.file_id && (
                           <div style={{ marginTop: 4 }}>
                             <span className="badge accent">{m.media_type || 'file'}</span>{' '}
@@ -1052,6 +1184,79 @@ export const App: React.FC = () => {
                         )}
                         {m.caption && <div style={{ marginTop: 4 }}>{m.caption}</div>}
                       </>
+                    )}
+
+                    {/* HTML Widget Card (Bot API 10.4) */}
+                    {parsedPayload.widget && !m.deleted && (
+                      <div className="widget-card">
+                        <div className="list-item-row">
+                          <strong>{parsedPayload.widget.title || 'Interactive Widget'}</strong>
+                          <span className="badge accent">HTML Widget</span>
+                        </div>
+                        <iframe
+                          className="widget-frame"
+                          title={parsedPayload.widget.title || parsedPayload.widget.id}
+                          sandbox=""
+                          srcDoc={parsedPayload.widget.html}
+                          style={{ height: parsedPayload.widget.height || 140 }}
+                        />
+                      </div>
+                    )}
+
+                    {/* Interactive Checklist Card (Bot API 9.x / 10.2) */}
+                    {parsedPayload.checklist && !m.deleted && (
+                      <div className="checklist-card">
+                        <div className="list-item-row" style={{ marginBottom: 4 }}>
+                          <strong>{parsedPayload.checklist.title}</strong>
+                          <span className="badge accent">Checklist</span>
+                        </div>
+                        {parsedPayload.checklist.tasks.map((task) => {
+                          const done = Boolean(task.completion_date && task.completion_date > 0);
+                          return (
+                            <label key={task.id} className={`checklist-task ${done ? 'done' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={done}
+                                onChange={() => void handleToggleChecklistTask(m.chat_id, m.message_id, task.id)}
+                              />
+                              <span>{task.text}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Paid Media Card (Bot API 7.6+) */}
+                    {parsedPayload.paid_media && !m.deleted && (
+                      <div className="paid-media-card">
+                        <div className="list-item-row">
+                          <strong>Paid Media ({parsedPayload.paid_media.paid_media.length} items)</strong>
+                          <span className="badge warn">{parsedPayload.paid_media.star_count} XTR</span>
+                        </div>
+                        <button
+                          className="sm primary"
+                          style={{ marginTop: 6, width: '100%' }}
+                          onClick={() => void handlePurchasePaidMedia(m.chat_id, m.message_id)}
+                        >
+                          Unlock ({parsedPayload.paid_media.star_count} ★)
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Dice */}
+                    {parsedPayload.dice && !m.deleted && (
+                      <div style={{ fontSize: 15 }}>
+                        <span>{parsedPayload.dice.emoji}</span>{' '}
+                        <span className="badge">Result: {parsedPayload.dice.value}</span>
+                      </div>
+                    )}
+
+                    {/* Venue */}
+                    {parsedPayload.venue && !m.deleted && (
+                      <div>
+                        <strong>{parsedPayload.venue.title}</strong>
+                        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{parsedPayload.venue.address}</div>
+                      </div>
                     )}
 
                     {/* Poll Card */}

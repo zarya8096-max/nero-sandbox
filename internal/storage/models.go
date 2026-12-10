@@ -32,6 +32,10 @@ type BotRecord struct {
 	WebhookLastErrorDate    int64     `json:"webhook_last_error_date"`
 	WebhookLastErrorMessage string    `json:"webhook_last_error_message"`
 	StarBalance             int       `json:"star_balance"`
+	SettingsJSON            string    `json:"settings_json"`
+	MenuButtonJSON          string    `json:"menu_button_json"`
+	DefaultAdminRightsJSON  string    `json:"default_admin_rights_json"`
+	ActiveUsernamesJSON     string    `json:"active_usernames_json"`
 	CreatedAt               time.Time `json:"created_at"`
 }
 
@@ -65,6 +69,7 @@ type ChatRecord struct {
 	PinnedMessageID  int64     `json:"pinned_message_id"`
 	IsForum          bool      `json:"is_forum"`
 	MigratedToChatID int64     `json:"migrated_to_chat_id"`
+	CommunityID      string    `json:"community_id"`
 	CreatedAt        time.Time `json:"created_at"`
 }
 
@@ -115,24 +120,102 @@ type ChatMemberRecord struct {
 
 // MessageRecord stores a persisted message with full Telegram JSON representation.
 type MessageRecord struct {
-	ID              int64     `json:"id"` // global row id
-	ProjectID       string    `json:"project_id"`
-	BotID           int64     `json:"bot_id"`
-	ChatID          int64     `json:"chat_id"`
-	MessageID       int64     `json:"message_id"` // per-chat sequential id
-	FromUserID      int64     `json:"from_user_id"`
-	IsFromBot       bool      `json:"is_from_bot"`
-	Text            string    `json:"text"`
-	Caption         string    `json:"caption"`
-	MediaType       string    `json:"media_type"` // "", photo, video, audio, voice, document, animation, sticker, location, contact, poll, invoice
-	FileID          string    `json:"file_id"`
-	ReplyToMsgID    int64     `json:"reply_to_message_id"`
-	ReplyMarkupJSON string    `json:"reply_markup_json"`
-	PayloadJSON     string    `json:"payload_json"` // full telegram.Message JSON
-	Edited          bool      `json:"edited"`
-	Deleted         bool      `json:"deleted"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                 int64     `json:"id"` // global row id
+	ProjectID          string    `json:"project_id"`
+	BotID              int64     `json:"bot_id"`
+	ChatID             int64     `json:"chat_id"`
+	MessageID          int64     `json:"message_id"` // per-chat sequential id
+	FromUserID         int64     `json:"from_user_id"`
+	IsFromBot          bool      `json:"is_from_bot"`
+	Text               string    `json:"text"`
+	Caption            string    `json:"caption"`
+	MediaType          string    `json:"media_type"` // "", photo, video, audio, voice, document, animation, sticker, location, contact, poll, invoice
+	FileID             string    `json:"file_id"`
+	ReplyToMsgID       int64     `json:"reply_to_message_id"`
+	ReplyMarkupJSON    string    `json:"reply_markup_json"`
+	PayloadJSON        string    `json:"payload_json"` // full telegram.Message JSON
+	Edited             bool      `json:"edited"`
+	Deleted            bool      `json:"deleted"`
+	IsEphemeral        bool      `json:"is_ephemeral"`
+	ReceiverUserID     int64     `json:"receiver_user_id"`
+	EphemeralMessageID int64     `json:"ephemeral_message_id"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+// BusinessConnectionRecord stores simulated Telegram Business connections.
+type BusinessConnectionRecord struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	BotID       int64     `json:"bot_id"`
+	UserID      int64     `json:"user_id"`
+	UserChatID  int64     `json:"user_chat_id"`
+	CanReply    bool      `json:"can_reply"`
+	IsEnabled   bool      `json:"is_enabled"`
+	RightsJSON  string    `json:"rights_json"`
+	Bio         string    `json:"bio"`
+	StarBalance int       `json:"star_balance"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// ChatInviteLinkRecord stores invite links for chats.
+type ChatInviteLinkRecord struct {
+	InviteLink         string    `json:"invite_link"`
+	ChatID             int64     `json:"chat_id"`
+	CreatorID          int64     `json:"creator_id"`
+	Name               string    `json:"name"`
+	ExpireDate         int64     `json:"expire_date"`
+	MemberLimit        int       `json:"member_limit"`
+	CreatesJoinRequest bool      `json:"creates_join_request"`
+	IsPrimary          bool      `json:"is_primary"`
+	IsRevoked          bool      `json:"is_revoked"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// ChatJoinRequestRecord stores pending join requests.
+type ChatJoinRequestRecord struct {
+	ChatID     int64     `json:"chat_id"`
+	UserID     int64     `json:"user_id"`
+	UserChatID int64     `json:"user_chat_id"`
+	Bio        string    `json:"bio"`
+	InviteLink string    `json:"invite_link"`
+	Status     string    `json:"status"` // pending, approved, declined
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// PaidMediaRecord stores simulated paid media posts purchasable with virtual Stars.
+type PaidMediaRecord struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	BotID     int64     `json:"bot_id"`
+	ChatID    int64     `json:"chat_id"`
+	MessageID int64     `json:"message_id"`
+	StarCount int       `json:"star_count"`
+	Payload   string    `json:"payload"`
+	MediaJSON string    `json:"media_json"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// SentGiftRecord stores virtual Telegram Star gifts sent by bots.
+type SentGiftRecord struct {
+	ID        string    `json:"id"`
+	ProjectID string    `json:"project_id"`
+	BotID     int64     `json:"bot_id"`
+	UserID    int64     `json:"user_id"`
+	ChatID    int64     `json:"chat_id"`
+	GiftID    string    `json:"gift_id"`
+	StarCount int       `json:"star_count"`
+	Text      string    `json:"text"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// CommunityRecord stores Bot API 10.5 Communities.
+type CommunityRecord struct {
+	ID          string    `json:"id"`
+	ProjectID   string    `json:"project_id"`
+	Title       string    `json:"title"`
+	Description string    `json:"description"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // UpdateRecord stores queued and delivered Telegram Updates per bot.

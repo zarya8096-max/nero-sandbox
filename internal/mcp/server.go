@@ -1432,6 +1432,143 @@ func (s *Server) registerTools() {
 		return okRes(res)
 	})
 
+	type PaidMediaPurchaseIn struct {
+		ChatID    int64 `json:"chat_id" jsonschema:"Chat ID containing the paid media message"`
+		MessageID int64 `json:"message_id" jsonschema:"Paid media message ID"`
+		UserID    int64 `json:"user_id,omitempty" jsonschema:"Virtual user ID purchasing with virtual Stars"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "paid_media_purchase",
+		Description: "Simulate a virtual user unlocking a sendPaidMedia post with virtual Telegram Stars, emitting purchased_paid_media.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in PaidMediaPurchaseIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		if in.UserID == 0 {
+			if uid, uerr := s.resolveUserID(ctx, c, 0); uerr == nil {
+				in.UserID = uid
+			}
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/paid-media/purchase", in)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type ChecklistToggleIn struct {
+		ChatID    int64 `json:"chat_id" jsonschema:"Chat ID containing the checklist"`
+		MessageID int64 `json:"message_id" jsonschema:"Checklist message ID"`
+		TaskID    int   `json:"task_id" jsonschema:"Checklist task ID to toggle done/undone"`
+		UserID    int64 `json:"user_id,omitempty" jsonschema:"Virtual user toggling the task"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "checklist_toggle_task",
+		Description: "Toggle a Bot API checklist task as completed/incomplete for a virtual user.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ChecklistToggleIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		if in.UserID == 0 {
+			if uid, uerr := s.resolveUserID(ctx, c, 0); uerr == nil {
+				in.UserID = uid
+			}
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/checklists/toggle", in)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type BusinessConnectIn struct {
+		BotID       int64 `json:"bot_id,omitempty" jsonschema:"Bot ID connecting to the business account"`
+		UserID      int64 `json:"user_id,omitempty" jsonschema:"Virtual business owner user ID"`
+		StarBalance int   `json:"star_balance,omitempty" jsonschema:"Virtual business account Star balance"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "business_connection_create",
+		Description: "Create a simulated Telegram Business connection and emit a business_connection update to the bot.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in BusinessConnectIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		if in.BotID == 0 {
+			if bid, berr := s.resolveBotID(ctx, c, 0); berr == nil {
+				in.BotID = bid
+			}
+		}
+		if in.UserID == 0 {
+			if uid, uerr := s.resolveUserID(ctx, c, 0); uerr == nil {
+				in.UserID = uid
+			}
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/business/connect", map[string]any{
+			"project_id":   s.projectOrActive(""),
+			"bot_id":       in.BotID,
+			"user_id":      in.UserID,
+			"star_balance": in.StarBalance,
+		})
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type JoinRequestIn struct {
+		ChatID int64  `json:"chat_id" jsonschema:"Target group/channel chat ID"`
+		UserID int64  `json:"user_id,omitempty" jsonschema:"User requesting to join"`
+		BotID  int64  `json:"bot_id,omitempty" jsonschema:"Optional target bot ID"`
+		Bio    string `json:"bio,omitempty" jsonschema:"Optional requester bio"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "chat_join_request_send",
+		Description: "Simulate a user sending a chat_join_request so bots can test approveChatJoinRequest / declineChatJoinRequest.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in JoinRequestIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		if in.UserID == 0 {
+			if uid, uerr := s.resolveUserID(ctx, c, 0); uerr == nil {
+				in.UserID = uid
+			}
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/chats/join-request", in)
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
+	type CommunityCreateIn struct {
+		Title       string `json:"title" jsonschema:"Community title"`
+		Description string `json:"description,omitempty" jsonschema:"Community description"`
+		ChatID      int64  `json:"chat_id,omitempty" jsonschema:"Optional chat ID to attach to this community"`
+	}
+	mcp.AddTool(s.mcpServer, &mcp.Tool{
+		Name:        "community_create_and_link",
+		Description: "Create a Bot API 10.5 Community and optionally attach a chat, emitting community_chat_added.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in CommunityCreateIn) (*mcp.CallToolResult, ToolResult, error) {
+		c, err := s.ensureConnected(ctx)
+		if err != nil {
+			return errRes(err)
+		}
+		res, err := c.DoJSON(ctx, "POST", "/api/v1/communities", map[string]any{
+			"project_id":  s.projectOrActive(""),
+			"title":       in.Title,
+			"description": in.Description,
+			"chat_id":     in.ChatID,
+		})
+		if err != nil {
+			return errRes(err)
+		}
+		return okRes(res)
+	})
+
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name:        "test_report_get",
 		Description: "List recent automated test run reports for the active project.",

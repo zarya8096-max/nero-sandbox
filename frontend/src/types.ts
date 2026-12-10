@@ -96,6 +96,57 @@ export interface PollData {
   type: string;
 }
 
+export interface RichMessageBlock {
+  '@type'?: string;
+  type?: string;
+  level?: number;
+  text?: string;
+  language?: string;
+  rows?: string[][];
+  items?: Array<string | { text: string; done?: boolean }>;
+}
+
+export interface RichMessageData {
+  format: string;
+  raw_text?: string;
+  blocks: RichMessageBlock[];
+}
+
+export interface WidgetData {
+  id: string;
+  title?: string;
+  html: string;
+  width?: number;
+  height?: number;
+}
+
+export interface ChecklistTaskData {
+  id: number;
+  text: string;
+  completion_date?: number;
+}
+
+export interface ChecklistData {
+  title: string;
+  tasks: ChecklistTaskData[];
+  others_can_mark_tasks_as_done?: boolean;
+}
+
+export interface PaidMediaInfoData {
+  star_count: number;
+  paid_media: Array<{ type: string; width?: number; height?: number }>;
+}
+
+export interface DiceData {
+  emoji: string;
+  value: number;
+}
+
+export interface VenueData {
+  title: string;
+  address: string;
+}
+
 export interface MessageRecord {
   id: number;
   project_id: string;
@@ -104,6 +155,9 @@ export interface MessageRecord {
   message_id: number;
   from_user_id: number;
   is_from_bot: boolean;
+  is_ephemeral?: boolean;
+  receiver_user_id?: number;
+  ephemeral_message_id?: number;
   text: string;
   caption: string;
   media_type: string;

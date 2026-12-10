@@ -49,6 +49,7 @@ type Chat struct {
 	Description string           `json:"description,omitempty"`
 	Permissions *ChatPermissions `json:"permissions,omitempty"`
 	PinnedMsg   *Message         `json:"pinned_message,omitempty"`
+	Community   *Community       `json:"community,omitempty"`
 }
 
 // ChatPermissions describes actions that a non-administrator user is allowed to take in a chat.
@@ -375,42 +376,55 @@ type MessageOrigin struct {
 	MessageID  int64  `json:"message_id,omitempty"`
 }
 
-// Message represents a Telegram message.
+// Message represents a Telegram message (supporting up to Bot API 10.5).
 type Message struct {
-	MessageID         int64                 `json:"message_id"`
-	MessageThreadID   int64                 `json:"message_thread_id,omitempty"`
-	From              *User                 `json:"from,omitempty"`
-	SenderChat        *Chat                 `json:"sender_chat,omitempty"`
-	Date              int64                 `json:"date"`
-	Chat              Chat                  `json:"chat"`
-	IsTopicMessage    bool                  `json:"is_topic_message,omitempty"`
-	EditDate          int64                 `json:"edit_date,omitempty"`
-	ForwardOrigin     *MessageOrigin        `json:"forward_origin,omitempty"`
-	ReplyToMessage    *Message              `json:"reply_to_message,omitempty"`
-	Text              string                `json:"text,omitempty"`
-	Entities          []MessageEntity       `json:"entities,omitempty"`
-	Caption           string                `json:"caption,omitempty"`
-	CaptionEntities   []MessageEntity       `json:"caption_entities,omitempty"`
-	Photo             []PhotoSize           `json:"photo,omitempty"`
-	Document          *Document             `json:"document,omitempty"`
-	Audio             *Audio                `json:"audio,omitempty"`
-	Video             *Video                `json:"video,omitempty"`
-	Voice             *Voice                `json:"voice,omitempty"`
-	Animation         *Animation            `json:"animation,omitempty"`
-	Sticker           *Sticker              `json:"sticker,omitempty"`
-	Location          *Location             `json:"location,omitempty"`
-	Contact           *Contact              `json:"contact,omitempty"`
-	Poll              *Poll                 `json:"poll,omitempty"`
-	Invoice           *Invoice              `json:"invoice,omitempty"`
-	SuccessfulPayment *SuccessfulPayment    `json:"successful_payment,omitempty"`
-	RefundedPayment   *RefundedPayment      `json:"refunded_payment,omitempty"`
-	PinnedMessage     *Message              `json:"pinned_message,omitempty"`
-	NewChatMembers    []User                `json:"new_chat_members,omitempty"`
-	LeftChatMember    *User                 `json:"left_chat_member,omitempty"`
-	MigrateToChatID   int64                 `json:"migrate_to_chat_id,omitempty"`
-	MigrateFromChatID int64                 `json:"migrate_from_chat_id,omitempty"`
-	MediaGroupID      string                `json:"media_group_id,omitempty"`
-	ReplyMarkup       *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
+	MessageID            int64                 `json:"message_id"`
+	MessageThreadID      int64                 `json:"message_thread_id,omitempty"`
+	BusinessConnectionID string                `json:"business_connection_id,omitempty"`
+	From                 *User                 `json:"from,omitempty"`
+	SenderChat           *Chat                 `json:"sender_chat,omitempty"`
+	Date                 int64                 `json:"date"`
+	Chat                 Chat                  `json:"chat"`
+	IsTopicMessage       bool                  `json:"is_topic_message,omitempty"`
+	IsEphemeral          bool                  `json:"is_ephemeral,omitempty"`
+	EphemeralMessageID   int64                 `json:"ephemeral_message_id,omitempty"`
+	ReceiverUser         *User                 `json:"receiver_user,omitempty"`
+	EditDate             int64                 `json:"edit_date,omitempty"`
+	ForwardOrigin        *MessageOrigin        `json:"forward_origin,omitempty"`
+	ReplyToMessage       *Message              `json:"reply_to_message,omitempty"`
+	Text                 string                `json:"text,omitempty"`
+	Entities             []MessageEntity       `json:"entities,omitempty"`
+	RichMessage          *RichMessage          `json:"rich_message,omitempty"`
+	Widget               *Widget               `json:"widget,omitempty"`
+	Checklist            *Checklist            `json:"checklist,omitempty"`
+	PaidMedia            *PaidMediaInfo        `json:"paid_media,omitempty"`
+	Caption              string                `json:"caption,omitempty"`
+	CaptionEntities      []MessageEntity       `json:"caption_entities,omitempty"`
+	Photo                []PhotoSize           `json:"photo,omitempty"`
+	Document             *Document             `json:"document,omitempty"`
+	Audio                *Audio                `json:"audio,omitempty"`
+	Video                *Video                `json:"video,omitempty"`
+	VideoNote            *VideoNote            `json:"video_note,omitempty"`
+	Voice                *Voice                `json:"voice,omitempty"`
+	Animation            *Animation            `json:"animation,omitempty"`
+	Sticker              *Sticker              `json:"sticker,omitempty"`
+	Dice                 *Dice                 `json:"dice,omitempty"`
+	Location             *Location             `json:"location,omitempty"`
+	Venue                *Venue                `json:"venue,omitempty"`
+	Contact              *Contact              `json:"contact,omitempty"`
+	Poll                 *Poll                 `json:"poll,omitempty"`
+	Invoice              *Invoice              `json:"invoice,omitempty"`
+	SuccessfulPayment    *SuccessfulPayment    `json:"successful_payment,omitempty"`
+	RefundedPayment      *RefundedPayment      `json:"refunded_payment,omitempty"`
+	PinnedMessage        *Message              `json:"pinned_message,omitempty"`
+	NewChatMembers       []User                `json:"new_chat_members,omitempty"`
+	LeftChatMember       *User                 `json:"left_chat_member,omitempty"`
+	MigrateToChatID      int64                 `json:"migrate_to_chat_id,omitempty"`
+	MigrateFromChatID    int64                 `json:"migrate_from_chat_id,omitempty"`
+	CommunityChatAdded   *CommunityChatAdded   `json:"community_chat_added,omitempty"`
+	CommunityChatRemoved *CommunityChatRemoved `json:"community_chat_removed,omitempty"`
+	MediaGroupID         string                `json:"media_group_id,omitempty"`
+	ReplyMarkup          *InlineKeyboardMarkup `json:"reply_markup,omitempty"`
 }
 
 // InlineQuery represents an incoming inline query.
@@ -450,28 +464,35 @@ type ForumTopic struct {
 
 // CallbackQuery represents an incoming callback query from an inline keyboard button.
 type CallbackQuery struct {
-	ID           string   `json:"id"`
-	From         User     `json:"from"`
-	Message      *Message `json:"message,omitempty"`
-	ChatInstance string   `json:"chat_instance"`
-	Data         string   `json:"data,omitempty"`
+	ID              string   `json:"id"`
+	From            User     `json:"from"`
+	Message         *Message `json:"message,omitempty"`
+	InlineMessageID string   `json:"inline_message_id,omitempty"`
+	ChatInstance    string   `json:"chat_instance"`
+	Data            string   `json:"data,omitempty"`
 }
 
-// Update represents an incoming update from Telegram.
+// Update represents an incoming update from Telegram (Bot API 10.5).
 type Update struct {
-	UpdateID         int64                   `json:"update_id"`
-	Message          *Message                `json:"message,omitempty"`
-	EditedMessage    *Message                `json:"edited_message,omitempty"`
-	ChannelPost      *Message                `json:"channel_post,omitempty"`
-	EditedChannel    *Message                `json:"edited_channel_post,omitempty"`
-	MessageReaction  *MessageReactionUpdated `json:"message_reaction,omitempty"`
-	InlineQuery      *InlineQuery            `json:"inline_query,omitempty"`
-	CallbackQuery    *CallbackQuery          `json:"callback_query,omitempty"`
-	PreCheckoutQuery *PreCheckoutQuery       `json:"pre_checkout_query,omitempty"`
-	Poll             *Poll                   `json:"poll,omitempty"`
-	PollAnswer       *PollAnswer             `json:"poll_answer,omitempty"`
-	MyChatMember     *ChatMemberUpdated      `json:"my_chat_member,omitempty"`
-	ChatMember       *ChatMemberUpdated      `json:"chat_member,omitempty"`
+	UpdateID                int64                    `json:"update_id"`
+	Message                 *Message                 `json:"message,omitempty"`
+	EditedMessage           *Message                 `json:"edited_message,omitempty"`
+	ChannelPost             *Message                 `json:"channel_post,omitempty"`
+	EditedChannel           *Message                 `json:"edited_channel_post,omitempty"`
+	BusinessConnection      *BusinessConnection      `json:"business_connection,omitempty"`
+	BusinessMessage         *Message                 `json:"business_message,omitempty"`
+	EditedBusinessMessage   *Message                 `json:"edited_business_message,omitempty"`
+	DeletedBusinessMessages *BusinessMessagesDeleted `json:"deleted_business_messages,omitempty"`
+	MessageReaction         *MessageReactionUpdated  `json:"message_reaction,omitempty"`
+	InlineQuery             *InlineQuery             `json:"inline_query,omitempty"`
+	CallbackQuery           *CallbackQuery           `json:"callback_query,omitempty"`
+	PreCheckoutQuery        *PreCheckoutQuery        `json:"pre_checkout_query,omitempty"`
+	PurchasedPaidMedia      *PaidMediaPurchased      `json:"purchased_paid_media,omitempty"`
+	Poll                    *Poll                    `json:"poll,omitempty"`
+	PollAnswer              *PollAnswer              `json:"poll_answer,omitempty"`
+	MyChatMember            *ChatMemberUpdated       `json:"my_chat_member,omitempty"`
+	ChatMember              *ChatMemberUpdated       `json:"chat_member,omitempty"`
+	ChatJoinRequest         *ChatJoinRequest         `json:"chat_join_request,omitempty"`
 }
 
 // UpdateType returns the Telegram update type name matching allowed_updates filters.
@@ -485,6 +506,14 @@ func (u *Update) UpdateType() string {
 		return "channel_post"
 	case u.EditedChannel != nil:
 		return "edited_channel_post"
+	case u.BusinessConnection != nil:
+		return "business_connection"
+	case u.BusinessMessage != nil:
+		return "business_message"
+	case u.EditedBusinessMessage != nil:
+		return "edited_business_message"
+	case u.DeletedBusinessMessages != nil:
+		return "deleted_business_messages"
 	case u.MessageReaction != nil:
 		return "message_reaction"
 	case u.InlineQuery != nil:
@@ -493,6 +522,8 @@ func (u *Update) UpdateType() string {
 		return "callback_query"
 	case u.PreCheckoutQuery != nil:
 		return "pre_checkout_query"
+	case u.PurchasedPaidMedia != nil:
+		return "purchased_paid_media"
 	case u.Poll != nil:
 		return "poll"
 	case u.PollAnswer != nil:
@@ -501,6 +532,8 @@ func (u *Update) UpdateType() string {
 		return "my_chat_member"
 	case u.ChatMember != nil:
 		return "chat_member"
+	case u.ChatJoinRequest != nil:
+		return "chat_join_request"
 	default:
 		return "unknown"
 	}

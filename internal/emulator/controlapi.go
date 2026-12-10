@@ -137,6 +137,11 @@ func (s *Service) registerControlRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/inline-queries/send", s.ctlSendInlineQuery)
 	mux.HandleFunc("/api/v1/webapp/init-data", s.ctlSignWebAppInitData)
 	mux.HandleFunc("/api/v1/messages/age", s.ctlAgeMessage)
+	mux.HandleFunc("/api/v1/paid-media/purchase", s.ctlPurchasePaidMedia)
+	mux.HandleFunc("/api/v1/checklists/toggle", s.ctlToggleChecklistTask)
+	mux.HandleFunc("/api/v1/business/connect", s.ctlBusinessConnect)
+	mux.HandleFunc("/api/v1/chats/join-request", s.ctlChatJoinRequest)
+	mux.HandleFunc("/api/v1/communities", s.ctlCommunities)
 
 	mux.HandleFunc("/api/v1/projects", s.ctlProjects)
 	mux.HandleFunc("/api/v1/projects/", s.ctlProjectByID)

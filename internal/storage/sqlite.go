@@ -116,6 +116,31 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("record migration v2: %w", err)
 		}
 	}
+
+	// Migration v3: Bot API 8.x–10.5 (Rich Messages, Ephemeral, BotFullInfo/setMySettings, Business, Invites, PaidMedia, Gifts, Communities)
+	var v3Count int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 3`).Scan(&v3Count)
+	if v3Count == 0 {
+		altersV3 := []string{
+			`ALTER TABLE bots ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'`,
+			`ALTER TABLE bots ADD COLUMN menu_button_json TEXT NOT NULL DEFAULT '{"type":"default"}'`,
+			`ALTER TABLE bots ADD COLUMN default_admin_rights_json TEXT NOT NULL DEFAULT '{}'`,
+			`ALTER TABLE bots ADD COLUMN active_usernames_json TEXT NOT NULL DEFAULT '[]'`,
+			`ALTER TABLE chats ADD COLUMN community_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE messages ADD COLUMN is_ephemeral INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE messages ADD COLUMN receiver_user_id INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE messages ADD COLUMN ephemeral_message_id INTEGER NOT NULL DEFAULT 0`,
+		}
+		for _, stmt := range altersV3 {
+			_, _ = tx.Exec(stmt)
+		}
+		if _, err := tx.Exec(schemaV3Tables); err != nil {
+			return fmt.Errorf("apply schema v3 tables: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO schema_migrations (version) VALUES (3)`); err != nil {
+			return fmt.Errorf("record migration v3: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 
@@ -218,12 +243,16 @@ func (s *Store) ResetProject(ctx context.Context, projectID string, keepEntities
 		"messages", "updates", "callback_queries", "polls",
 		"invoices", "star_transactions", "webhook_deliveries",
 		"api_request_logs", "files", "test_runs",
+		"business_connections", "paid_media", "sent_gifts", "communities",
 	}
 	for _, tbl := range tables {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+tbl+` WHERE project_id = ?`, projectID); err != nil {
 			return fmt.Errorf("clear %s: %w", tbl, err)
 		}
 	}
+	_, _ = tx.ExecContext(ctx, `DELETE FROM chat_invite_links WHERE chat_id IN (SELECT id FROM chats WHERE project_id = ?)`, projectID)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM chat_join_requests WHERE chat_id IN (SELECT id FROM chats WHERE project_id = ?)`, projectID)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM prepared_inline_messages WHERE bot_id IN (SELECT id FROM bots WHERE project_id = ?)`, projectID)
 	if !keepEntities {
 		for _, tbl := range []string{"chats", "users", "bots", "scenarios"} {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+tbl+` WHERE project_id = ?`, projectID); err != nil {
@@ -274,6 +303,18 @@ func (s *Store) CreateBot(ctx context.Context, b *BotRecord) error {
 	if b.WebhookMaxConnections == 0 {
 		b.WebhookMaxConnections = 40
 	}
+	if b.SettingsJSON == "" {
+		b.SettingsJSON = "{}"
+	}
+	if b.MenuButtonJSON == "" {
+		b.MenuButtonJSON = `{"type":"default"}`
+	}
+	if b.DefaultAdminRightsJSON == "" {
+		b.DefaultAdminRightsJSON = "{}"
+	}
+	if b.ActiveUsernamesJSON == "" {
+		b.ActiveUsernamesJSON = "[]"
+	}
 	if b.CreatedAt.IsZero() {
 		b.CreatedAt = time.Now().UTC()
 	}
@@ -283,12 +324,14 @@ func (s *Store) CreateBot(ctx context.Context, b *BotRecord) error {
 			id, project_id, token, username, first_name, description, short_description,
 			commands_json, privacy_mode, can_join_groups, supports_inline_queries,
 			webhook_url, webhook_secret, webhook_allowed_json, polling_allowed_json, webhook_max_connections,
-			webhook_last_error_date, webhook_last_error_message, star_balance, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			webhook_last_error_date, webhook_last_error_message, star_balance,
+			settings_json, menu_button_json, default_admin_rights_json, active_usernames_json, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.ID, b.ProjectID, b.Token, b.Username, b.FirstName, b.Description, b.ShortDescription,
 		b.CommandsJSON, boolToInt(b.PrivacyMode), boolToInt(b.CanJoinGroups), boolToInt(b.SupportsInlineQueries),
 		b.WebhookURL, b.WebhookSecret, b.WebhookAllowedJSON, b.PollingAllowedJSON, b.WebhookMaxConnections,
-		b.WebhookLastErrorDate, b.WebhookLastErrorMessage, b.StarBalance, b.CreatedAt,
+		b.WebhookLastErrorDate, b.WebhookLastErrorMessage, b.StarBalance,
+		b.SettingsJSON, b.MenuButtonJSON, b.DefaultAdminRightsJSON, b.ActiveUsernamesJSON, b.CreatedAt,
 	)
 	return err
 }
@@ -300,7 +343,8 @@ func scanBot(scanner interface{ Scan(...any) error }) (*BotRecord, error) {
 		&b.ID, &b.ProjectID, &b.Token, &b.Username, &b.FirstName, &b.Description, &b.ShortDescription,
 		&b.CommandsJSON, &priv, &join, &inline,
 		&b.WebhookURL, &b.WebhookSecret, &b.WebhookAllowedJSON, &b.PollingAllowedJSON, &b.WebhookMaxConnections,
-		&b.WebhookLastErrorDate, &b.WebhookLastErrorMessage, &b.StarBalance, &b.CreatedAt,
+		&b.WebhookLastErrorDate, &b.WebhookLastErrorMessage, &b.StarBalance,
+		&b.SettingsJSON, &b.MenuButtonJSON, &b.DefaultAdminRightsJSON, &b.ActiveUsernamesJSON, &b.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -314,7 +358,8 @@ func scanBot(scanner interface{ Scan(...any) error }) (*BotRecord, error) {
 const botCols = `id, project_id, token, username, first_name, description, short_description,
 	commands_json, privacy_mode, can_join_groups, supports_inline_queries,
 	webhook_url, webhook_secret, webhook_allowed_json, polling_allowed_json, webhook_max_connections,
-	webhook_last_error_date, webhook_last_error_message, star_balance, created_at`
+	webhook_last_error_date, webhook_last_error_message, star_balance,
+	settings_json, menu_button_json, default_admin_rights_json, active_usernames_json, created_at`
 
 func (s *Store) GetBotByToken(ctx context.Context, token string) (*BotRecord, error) {
 	return scanBot(s.db.QueryRowContext(ctx, `SELECT `+botCols+` FROM bots WHERE token = ?`, token))
@@ -353,12 +398,14 @@ func (s *Store) UpdateBot(ctx context.Context, b *BotRecord) error {
 			username = ?, first_name = ?, description = ?, short_description = ?,
 			commands_json = ?, privacy_mode = ?, can_join_groups = ?, supports_inline_queries = ?,
 			webhook_url = ?, webhook_secret = ?, webhook_allowed_json = ?, polling_allowed_json = ?, webhook_max_connections = ?,
-			webhook_last_error_date = ?, webhook_last_error_message = ?, star_balance = ?
+			webhook_last_error_date = ?, webhook_last_error_message = ?, star_balance = ?,
+			settings_json = ?, menu_button_json = ?, default_admin_rights_json = ?, active_usernames_json = ?
 		WHERE id = ?`,
 		b.Username, b.FirstName, b.Description, b.ShortDescription,
 		b.CommandsJSON, boolToInt(b.PrivacyMode), boolToInt(b.CanJoinGroups), boolToInt(b.SupportsInlineQueries),
 		b.WebhookURL, b.WebhookSecret, b.WebhookAllowedJSON, b.PollingAllowedJSON, b.WebhookMaxConnections,
-		b.WebhookLastErrorDate, b.WebhookLastErrorMessage, b.StarBalance, b.ID,
+		b.WebhookLastErrorDate, b.WebhookLastErrorMessage, b.StarBalance,
+		b.SettingsJSON, b.MenuButtonJSON, b.DefaultAdminRightsJSON, b.ActiveUsernamesJSON, b.ID,
 	)
 	return err
 }
@@ -502,9 +549,9 @@ func (s *Store) CreateChat(ctx context.Context, c *ChatRecord) error {
 		c.CreatedAt = time.Now().UTC()
 	}
 	_, err := s.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO chats (id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.ProjectID, c.Type, c.Title, c.Username, c.Description, c.PermissionsJSON, c.PinnedMessageID, boolToInt(c.IsForum), c.MigratedToChatID, c.CreatedAt,
+		INSERT OR IGNORE INTO chats (id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, community_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.ProjectID, c.Type, c.Title, c.Username, c.Description, c.PermissionsJSON, c.PinnedMessageID, boolToInt(c.IsForum), c.MigratedToChatID, c.CommunityID, c.CreatedAt,
 	)
 	return err
 }
@@ -513,8 +560,8 @@ func (s *Store) GetChatByID(ctx context.Context, id int64) (*ChatRecord, error) 
 	var c ChatRecord
 	var isForum int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, created_at FROM chats WHERE id = ?`, id,
-	).Scan(&c.ID, &c.ProjectID, &c.Type, &c.Title, &c.Username, &c.Description, &c.PermissionsJSON, &c.PinnedMessageID, &isForum, &c.MigratedToChatID, &c.CreatedAt)
+		`SELECT id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, community_id, created_at FROM chats WHERE id = ?`, id,
+	).Scan(&c.ID, &c.ProjectID, &c.Type, &c.Title, &c.Username, &c.Description, &c.PermissionsJSON, &c.PinnedMessageID, &isForum, &c.MigratedToChatID, &c.CommunityID, &c.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -527,9 +574,9 @@ func (s *Store) GetChatByUsername(ctx context.Context, projectID, username strin
 	var c ChatRecord
 	var isForum int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, created_at FROM chats WHERE project_id = ? AND LOWER(username) = LOWER(?)`,
+		`SELECT id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, community_id, created_at FROM chats WHERE project_id = ? AND LOWER(username) = LOWER(?)`,
 		projectID, username,
-	).Scan(&c.ID, &c.ProjectID, &c.Type, &c.Title, &c.Username, &c.Description, &c.PermissionsJSON, &c.PinnedMessageID, &isForum, &c.MigratedToChatID, &c.CreatedAt)
+	).Scan(&c.ID, &c.ProjectID, &c.Type, &c.Title, &c.Username, &c.Description, &c.PermissionsJSON, &c.PinnedMessageID, &isForum, &c.MigratedToChatID, &c.CommunityID, &c.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -539,7 +586,7 @@ func (s *Store) GetChatByUsername(ctx context.Context, projectID, username strin
 
 func (s *Store) ListChats(ctx context.Context, projectID string) ([]ChatRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, created_at FROM chats WHERE project_id = ? ORDER BY created_at ASC`, projectID)
+		`SELECT id, project_id, type, title, username, description, permissions_json, pinned_message_id, is_forum, migrated_to_chat_id, community_id, created_at FROM chats WHERE project_id = ? ORDER BY created_at ASC`, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +595,7 @@ func (s *Store) ListChats(ctx context.Context, projectID string) ([]ChatRecord, 
 	for rows.Next() {
 		var c ChatRecord
 		var isForum int
-		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Type, &c.Title, &c.Username, &c.Description, &c.PermissionsJSON, &c.PinnedMessageID, &isForum, &c.MigratedToChatID, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Type, &c.Title, &c.Username, &c.Description, &c.PermissionsJSON, &c.PinnedMessageID, &isForum, &c.MigratedToChatID, &c.CommunityID, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		c.IsForum = isForum != 0
@@ -559,9 +606,9 @@ func (s *Store) ListChats(ctx context.Context, projectID string) ([]ChatRecord, 
 
 func (s *Store) UpdateChat(ctx context.Context, c *ChatRecord) error {
 	_, err := s.db.ExecContext(ctx, `
-		UPDATE chats SET title = ?, username = ?, description = ?, permissions_json = ?, pinned_message_id = ?, is_forum = ?, migrated_to_chat_id = ?
+		UPDATE chats SET title = ?, username = ?, description = ?, permissions_json = ?, pinned_message_id = ?, is_forum = ?, migrated_to_chat_id = ?, community_id = ?
 		WHERE id = ?`,
-		c.Title, c.Username, c.Description, c.PermissionsJSON, c.PinnedMessageID, boolToInt(c.IsForum), c.MigratedToChatID, c.ID,
+		c.Title, c.Username, c.Description, c.PermissionsJSON, c.PinnedMessageID, boolToInt(c.IsForum), c.MigratedToChatID, c.CommunityID, c.ID,
 	)
 	return err
 }
@@ -681,11 +728,11 @@ func (s *Store) CreateMessage(ctx context.Context, m *MessageRecord) error {
 		INSERT INTO messages (
 			project_id, bot_id, chat_id, message_id, from_user_id, is_from_bot,
 			text, caption, media_type, file_id, reply_to_message_id, reply_markup_json,
-			payload_json, edited, deleted, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			payload_json, edited, deleted, is_ephemeral, receiver_user_id, ephemeral_message_id, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ProjectID, m.BotID, m.ChatID, m.MessageID, m.FromUserID, boolToInt(m.IsFromBot),
 		m.Text, m.Caption, m.MediaType, m.FileID, m.ReplyToMsgID, m.ReplyMarkupJSON,
-		m.PayloadJSON, boolToInt(m.Edited), boolToInt(m.Deleted), m.CreatedAt, m.UpdatedAt,
+		m.PayloadJSON, boolToInt(m.Edited), boolToInt(m.Deleted), boolToInt(m.IsEphemeral), m.ReceiverUserID, m.EphemeralMessageID, m.CreatedAt, m.UpdatedAt,
 	)
 	if err != nil {
 		return err
@@ -698,20 +745,21 @@ func (s *Store) CreateMessage(ctx context.Context, m *MessageRecord) error {
 
 const msgCols = `id, project_id, bot_id, chat_id, message_id, from_user_id, is_from_bot,
 	text, caption, media_type, file_id, reply_to_message_id, reply_markup_json,
-	payload_json, edited, deleted, created_at, updated_at`
+	payload_json, edited, deleted, is_ephemeral, receiver_user_id, ephemeral_message_id, created_at, updated_at`
 
 func scanMessage(scanner interface{ Scan(...any) error }) (*MessageRecord, error) {
 	var m MessageRecord
-	var fromBot, edited, deleted int
+	var fromBot, edited, deleted, ephem int
 	err := scanner.Scan(&m.ID, &m.ProjectID, &m.BotID, &m.ChatID, &m.MessageID, &m.FromUserID, &fromBot,
 		&m.Text, &m.Caption, &m.MediaType, &m.FileID, &m.ReplyToMsgID, &m.ReplyMarkupJSON,
-		&m.PayloadJSON, &edited, &deleted, &m.CreatedAt, &m.UpdatedAt)
+		&m.PayloadJSON, &edited, &deleted, &ephem, &m.ReceiverUserID, &m.EphemeralMessageID, &m.CreatedAt, &m.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	m.IsFromBot = fromBot != 0
 	m.Edited = edited != 0
 	m.Deleted = deleted != 0
+	m.IsEphemeral = ephem != 0
 	return &m, nil
 }
 

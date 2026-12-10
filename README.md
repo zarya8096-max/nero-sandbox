@@ -27,7 +27,7 @@ Developing and testing Telegram bots usually requires creating real BotFather to
 
 ## Key Features
 
-- **Telegram Bot API Emulator**: 51+ core Bot API methods supporting JSON, `application/x-www-form-urlencoded`, and `multipart/form-data` uploads + `/file/bot<TOKEN>/<path>` downloads. Unsupported methods explicitly return HTTP `404` (`ok: false`) — never fake success. See [docs/API_COMPATIBILITY.md](docs/API_COMPATIBILITY.md).
+- **Telegram Bot API Emulator (up through Bot API 10.5)**: 111+ Bot API methods supporting JSON, `application/x-www-form-urlencoded`, and `multipart/form-data` uploads + `/file/bot<TOKEN>/<path>` downloads — including Rich Messages (`sendRichMessage`), HTML Widgets (`sendWidget`), Ephemeral Messages, `BotFullInfo`/`setMySettings`, Guest Mode, Checklists, Paid Media, Virtual Star Gifts, Business Connections, Communities, Forum Topics, Inline Queries, and a toggleable Strict Telegram Fidelity Engine. Unsupported methods explicitly return HTTP `404` (`ok: false`) — never fake success. See [docs/API_COMPATIBILITY.md](docs/API_COMPATIBILITY.md).
 - **Long Polling & Local Webhooks**: Blocking channel-based `getUpdates` (`offset`, `timeout`, `limit`, `allowed_updates`, `409 Conflict` when webhook active) and an SSRF-protected local Webhook dispatcher with `X-Telegram-Bot-Api-Secret-Token`, configurable retries, and delivery history.
 - **Virtual Users, Groups & Permission Engine**: Switch seamlessly between multiple test personas (premium, banned, no username, custom Star balances) and test real group, supergroup, channel, admin permission, and Bot Privacy Mode rules.
 - **Virtual Payments & Telegram Stars (`XTR`)**: Simulate `sendInvoice`, `createInvoiceLink`, `PreCheckoutQuery`, `SuccessfulPayment`, failures, cancellations, delays, duplicates, virtual Star balances, transaction ledgers, and `refundStarPayment` without touching any real payment system.
@@ -39,7 +39,7 @@ Developing and testing Telegram bots usually requires creating real BotFather to
 
 ## Quick Start
 
-### 1. Run from Source (Go 1.25+)
+### 1. Run from Source (Go 1.26+)
 
 ```bash
 git clone https://github.com/zarya8096-max/nero-sandbox.git

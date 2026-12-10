@@ -326,3 +326,90 @@ CREATE TABLE IF NOT EXISTS inline_queries (
 	FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 `
+
+const schemaV3Tables = `
+CREATE TABLE IF NOT EXISTS business_connections (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	bot_id INTEGER NOT NULL,
+	user_id INTEGER NOT NULL,
+	user_chat_id INTEGER NOT NULL,
+	can_reply INTEGER NOT NULL DEFAULT 1,
+	is_enabled INTEGER NOT NULL DEFAULT 1,
+	rights_json TEXT NOT NULL DEFAULT '{}',
+	bio TEXT NOT NULL DEFAULT '',
+	star_balance INTEGER NOT NULL DEFAULT 500,
+	created_at DATETIME NOT NULL,
+	FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS chat_invite_links (
+	invite_link TEXT PRIMARY KEY,
+	chat_id INTEGER NOT NULL,
+	creator_id INTEGER NOT NULL,
+	name TEXT NOT NULL DEFAULT '',
+	expire_date INTEGER NOT NULL DEFAULT 0,
+	member_limit INTEGER NOT NULL DEFAULT 0,
+	creates_join_request INTEGER NOT NULL DEFAULT 0,
+	is_primary INTEGER NOT NULL DEFAULT 0,
+	is_revoked INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS chat_join_requests (
+	chat_id INTEGER NOT NULL,
+	user_id INTEGER NOT NULL,
+	user_chat_id INTEGER NOT NULL,
+	bio TEXT NOT NULL DEFAULT '',
+	invite_link TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'pending',
+	created_at DATETIME NOT NULL,
+	PRIMARY KEY(chat_id, user_id),
+	FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS paid_media (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	bot_id INTEGER NOT NULL,
+	chat_id INTEGER NOT NULL,
+	message_id INTEGER NOT NULL,
+	star_count INTEGER NOT NULL,
+	payload TEXT NOT NULL DEFAULT '',
+	media_json TEXT NOT NULL DEFAULT '[]',
+	created_at DATETIME NOT NULL,
+	FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS sent_gifts (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	bot_id INTEGER NOT NULL,
+	user_id INTEGER NOT NULL DEFAULT 0,
+	chat_id INTEGER NOT NULL DEFAULT 0,
+	gift_id TEXT NOT NULL,
+	star_count INTEGER NOT NULL DEFAULT 0,
+	text TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL,
+	FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS prepared_inline_messages (
+	id TEXT PRIMARY KEY,
+	bot_id INTEGER NOT NULL,
+	user_id INTEGER NOT NULL,
+	result_json TEXT NOT NULL,
+	expiration_date INTEGER NOT NULL,
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS communities (
+	id TEXT PRIMARY KEY,
+	project_id TEXT NOT NULL,
+	title TEXT NOT NULL,
+	description TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL,
+	FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+`
