@@ -1,0 +1,31 @@
+{
+  "name": "nero-sandbox",
+  "version": "0.1.0",
+  "description": "Local-first Telegram Bot API emulator, automated testing engine, and MCP server launcher",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zarya8096-max/nero-sandbox.git",
+    "directory": "packages/npm-launcher"
+  },
+  "bin": {
+    "nero-sandbox": "bin/nero.js",
+    "nero": "bin/nero.js"
+  },
+  "files": [
+    "bin/nero.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "telegram",
+    "telegram-bot",
+    "telegram-bot-api",
+    "mcp",
+    "sandbox",
+    "testing",
+    "emulator"
+  ]
+}

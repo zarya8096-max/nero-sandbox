@@ -1,0 +1,46 @@
+name: Group chat and virtual persona flow
+description: Standalone deterministic scenario testing group creation, member roles, and message persistence
+seed: 101
+
+steps:
+  - action: create_user
+    alias: owner
+    username: group_owner
+    first_name: Owner
+    is_premium: true
+
+  - action: create_user
+    alias: member
+    username: regular_member
+    first_name: Regular
+
+  - action: create_chat
+    alias: devgroup
+    chat_type: supergroup
+    title: Nero Dev Supergroup
+
+  - action: add_member
+    chat: devgroup
+    user: owner
+    role: creator
+
+  - action: add_member
+    chat: devgroup
+    user: member
+    role: member
+
+  - action: send_message
+    chat: devgroup
+    user: owner
+    text: /announce Welcome everyone
+
+  - assert:
+      type: message_contains
+      text: Welcome everyone
+      timeout_ms: 2000
+
+  - chat: devgroup
+    assert:
+      type: chat_state
+      expected_title: Nero Dev Supergroup
+      timeout_ms: 1000

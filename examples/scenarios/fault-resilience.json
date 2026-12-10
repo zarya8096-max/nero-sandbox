@@ -1,0 +1,41 @@
+{
+  "name": "Snapshot and fault toggle verification",
+  "seed": 7,
+  "steps": [
+    {
+      "action": "create_user",
+      "alias": "tester",
+      "username": "fault_tester",
+      "first_name": "FaultTester"
+    },
+    {
+      "action": "snapshot_create",
+      "snapshot_name": "clean-state"
+    },
+    {
+      "action": "enable_fault",
+      "fault_type": "http_429",
+      "method": "sendMessage",
+      "max_count": 2
+    },
+    {
+      "action": "send_message",
+      "user": "tester",
+      "text": "hello before restore"
+    },
+    {
+      "assert": {
+        "type": "message_contains",
+        "text": "hello before restore",
+        "timeout_ms": 2000
+      }
+    },
+    {
+      "action": "clear_faults"
+    },
+    {
+      "action": "snapshot_restore",
+      "snapshot_name": "clean-state"
+    }
+  ]
+}

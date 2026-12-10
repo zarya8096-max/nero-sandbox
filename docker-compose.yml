@@ -1,0 +1,22 @@
+services:
+  nero-sandbox:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nero-sandbox
+    restart: unless-stopped
+    # Bind strictly to localhost on the host machine by default
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      NERO_DATA_DIR: /data
+    volumes:
+      - nero_data:/data
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+
+volumes:
+  nero_data:

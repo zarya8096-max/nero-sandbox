@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Nero Sandbox Logo">
+  <rect x="8" y="8" width="112" height="112" rx="18" fill="#131720" stroke="#344056" stroke-width="4"/>
+  <path d="M38 92V36h12l28 38V36h12v56H78L50 54v38H38z" fill="#e6ecf5"/>
+  <circle cx="96" cy="92" r="6" fill="#3b82f6"/>
+</svg>

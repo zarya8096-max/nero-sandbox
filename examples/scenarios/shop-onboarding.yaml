@@ -1,0 +1,54 @@
+name: Bot onboarding and subscription
+description: End-to-end shop onboarding, inline button click, virtual Telegram Stars payment, and activation check
+reset_before: true
+seed: 42
+
+steps:
+  - action: create_user
+    alias: customer
+    username: test_customer
+    first_name: Test Customer
+    star_balance: 500
+
+  - action: send_message
+    user: customer
+    text: /start
+
+  - assert:
+      type: message_contains
+      text: Welcome
+      from_bot_only: true
+      timeout_ms: 5000
+
+  - assert:
+      type: button_exists
+      button_text: Buy Subscription
+      timeout_ms: 3000
+
+  - action: click_button
+    user: customer
+    text: Buy Subscription
+
+  - assert:
+      type: invoice_exists
+      currency: XTR
+      timeout_ms: 5000
+
+  - action: simulate_payment
+    user: customer
+    status: success
+
+  - assert:
+      type: payment_status
+      status: paid
+      timeout_ms: 3000
+
+  - assert:
+      type: message_contains
+      text: Subscription activated
+      from_bot_only: true
+      timeout_ms: 5000
+
+  - assert:
+      type: no_errors
+      timeout_ms: 500
