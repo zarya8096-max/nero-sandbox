@@ -286,10 +286,10 @@ func TestLongPollingBlockingWakeupAndWebhookDelivery(t *testing.T) {
 
 	// Real local webhook with secret token + retry on first 500
 	var attempts atomic.Int32
-	var receivedSecret string
+	var receivedSecret atomic.Value
 	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := attempts.Add(1)
-		receivedSecret = r.Header.Get("X-Telegram-Bot-Api-Secret-Token")
+		receivedSecret.Store(r.Header.Get("X-Telegram-Bot-Api-Secret-Token"))
 		if n == 1 {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -319,8 +319,9 @@ func TestLongPollingBlockingWakeupAndWebhookDelivery(t *testing.T) {
 	for time.Now().Before(deadline) && attempts.Load() < 2 {
 		time.Sleep(30 * time.Millisecond)
 	}
-	if attempts.Load() < 2 || receivedSecret != "top-secret-local" {
-		t.Fatalf("webhook retry/secret failed: attempts=%d secret=%q", attempts.Load(), receivedSecret)
+	gotSecret, _ := receivedSecret.Load().(string)
+	if attempts.Load() < 2 || gotSecret != "top-secret-local" {
+		t.Fatalf("webhook retry/secret failed: attempts=%d secret=%q", attempts.Load(), gotSecret)
 	}
 }
 

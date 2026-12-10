@@ -260,7 +260,6 @@ export const App: React.FC = () => {
   }, []);
 
   const activeBot = useMemo(() => bots.find((b) => b.id === activeBotId) || null, [bots, activeBotId]);
-  const activeUser = useMemo(() => users.find((u) => u.id === activeUserId) || null, [users, activeUserId]);
   const activeChat = useMemo(() => chats.find((c) => c.id === activeChatId) || null, [chats, activeChatId]);
 
   const botCommands = useMemo(() => {
