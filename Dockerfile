@@ -7,7 +7,7 @@ RUN npm install
 COPY frontend/ ./
 RUN npm run typecheck && npm run build
 
-FROM golang:1.25-alpine AS go-builder
+FROM golang:1.26-alpine AS go-builder
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
