@@ -33,11 +33,15 @@ for target in "${TARGETS[@]}"; do
   CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="$LDFLAGS" -o "$OUT_DIR/$BIN_NAME" ./cmd/nero
 done
 
+if command -v dpkg-deb >/dev/null 2>&1; then
+  "$ROOT_DIR/scripts/build-deb.sh" "$VERSION"
+fi
+
 cd "$OUT_DIR"
 if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum nero_* > SHA256SUMS.txt
+  sha256sum nero_* nero-sandbox_*.deb 2>/dev/null > SHA256SUMS.txt || sha256sum nero_* > SHA256SUMS.txt
 else
-  shasum -a 256 nero_* > SHA256SUMS.txt
+  shasum -a 256 nero_* nero-sandbox_*.deb 2>/dev/null > SHA256SUMS.txt || shasum -a 256 nero_* > SHA256SUMS.txt
 fi
 
 echo "[release] Artifacts ready in $OUT_DIR:"

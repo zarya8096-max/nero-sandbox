@@ -2,9 +2,22 @@
 
 All notable changes to Nero Sandbox will be documented in this file.
 
-## [Unreleased] — Bot API 10.5 Full Parity & Strict Telegram Fidelity Engine
+## [Unreleased] — Bot API 10.5 Full Parity, Deep Debugging, Multi-Language SDKs, Linux Server & Supercharged MCP
+
+### Fixed (Deep Audit & Multi-Client Debugging)
+- **64-bit JSON `int64` Precision**: Switched Bot API JSON decoding to `json.Decoder.UseNumber()` so large 64-bit Telegram user/chat IDs (`> 2^53`) never lose precision.
+- **Multi-Language SDK URL Compatibility**: Normalized repeated leading slashes (`//bot<TOKEN>/<method>`) and added transparent support for Telegram Test DC URLs (`/bot<TOKEN>/test/<method>` & `/file/bot<TOKEN>/test/<path>`) used by Rust `teloxide`, `grammY`, `aiogram`, and C# `Telegram.Bot`.
+- **Negative `offset` in `getUpdates`**: Implemented official Telegram Bot API semantics for negative offsets (retaining the last `-offset` updates and acknowledging all older ones).
+- **`inline_message_id` Editing**: Enabled `editMessageText`, `editMessageCaption`, `editMessageReplyMarkup`, `editMessageMedia`, `editMessageLiveLocation`, and `stopMessageLiveLocation` via `inline_message_id`, returning `true` per Bot API spec.
+- **Formatting-Only Message Edits**: `editMessageText` now compares both text and serialized `MessageEntity` arrays so formatting-only edits (e.g. `"Hello"` → `"<b>Hello</b>"`) succeed instead of returning `400 message is not modified`.
+- **Group Privacy Mode `@botusername` Mentions**: Fixed `ShouldBotReceiveGroupMessage` so non-admin bots with Privacy Mode enabled receive `@botusername` mentions in groups cleanly.
+- **`attach://` Multipart Uploads & Business Message Deletion**: Added `attach://` file reference resolution to `sendPaidMedia` and `editMessageMedia`, added permission/rate guards to `sendVenue`, and wired `message_deleted` + `deleted_business_messages` events on `deleteBusinessMessages`.
+- **MCP `errors_get`**: Fixed `errors_get` to return both failed Bot API requests and failed webhook deliveries.
 
 ### Added
+- **Rust & Multi-Language Bot Support**: Added full Cargo Rust `teloxide` example bot (`examples/bots/rust-teloxide-bot/`), Rust `frankenstein`, C# `Telegram.Bot`, Java `TelegramBots`, Kotlin `ktgbotapi`, and Ruby examples, plus `nero bot snippet --lang <sdk>` CLI and `bot_get_sdk_snippet` MCP tool covering 16 SDK targets.
+- **Linux & Linux Server Deployment**: Added checksum-verified `scripts/install.sh` (Linux/macOS amd64/arm64), hardened `deploy/linux/nero-sandbox.service` (`systemd`), `deploy/linux/install-server.sh`, Debian/Ubuntu `.deb` builder (`scripts/build-deb.sh` wired into release CI), `docs/LINUX_SERVER.md`, environment variable configuration (`NERO_HOST`, `NERO_PORT`, `NERO_ALLOWED_HOSTS`, `NERO_AUTH_TOKEN`, `NERO_ALLOW_REMOTE`), and remote-bind safety guard (`--allow-remote`).
+- **Supercharged MCP Server**: Added 10 advanced debugging & workflow tools (`debug_diagnose_bot`, `bot_wait_for_reply`, `bot_conversation_turn`, `bot_get_sdk_snippet`, `bot_settings_get`, `bot_settings_update`, `chat_send_command`, `user_set_bot_access`, `webhook_deliveries_list`, `webhook_replay`, `inspector_summary`), 5 live MCP Resources (`nero://status`, `nero://bots`, `nero://errors/recent`, `nero://inspector/summary`, `nero://sdk-guide`), 3 reusable MCP Prompts (`debug-telegram-bot`, `audit-telegram-production-edge-cases`, `test-stars-payment-flow`), and remote/Docker instance attachment via `nero mcp --stdio --url ... --auth-token ...`.
 - **Telegram Bot API 8.x–10.5 Parity (111 methods + 2 aliases)**:
   - **Rich Messages (Bot API 10.1–10.4)**: `sendRichMessage`, `sendRichMessageDraft`, `editMessageRichMessage` with strict mutual exclusivity (`markdown`/`html`/`blocks`), 32,768-char ceiling, `InputRichMessageMedia` ID validation, structured block parser (headings, tables, lists, checklists, code, math, blockquotes), and rich rendering in Web UI.
   - **HTML Widgets (Bot API 10.4)**: `sendWidget` rendered safely in sandboxed `<iframe sandbox="">` inside Web UI.

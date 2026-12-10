@@ -23,6 +23,8 @@ type Options struct {
 	DataDir           string
 	Host              string
 	Port              int
+	ServerURL         string // Optional explicit Nero Sandbox server URL (e.g. Docker or Linux server via SSH tunnel)
+	AuthToken         string // Optional Bearer / X-Nero-Token for protected servers
 	AutoStart         bool
 	AllowWebhookHosts []string
 }
@@ -62,10 +64,13 @@ func NewServer(opts Options) *Server {
 		Version: app.Version,
 	}
 	s.mcpServer = mcp.NewServer(impl, &mcp.ServerOptions{
-		Instructions: "Nero Sandbox is a local Telegram Bot API emulator and automated testing environment. Use bot_create or bot_get_connection_info to obtain a local Base URL and token, point your bot code to it, then simulate users, messages, button clicks, payments, and assertions.",
+		Instructions: "Nero Sandbox is a local Telegram Bot API emulator (111+ methods up through Bot API 10.5) and automated testing environment for bots in any language (Rust, Python, JS/TS, Go, C#, Java, PHP, Ruby). Start with bot_get_connection_info or bot_get_sdk_snippet, then use bot_conversation_turn for fast send+wait cycles and debug_diagnose_bot to pinpoint API errors, polling/webhook issues, or Telegram fidelity failures.",
 	})
 
 	s.registerTools()
+	s.registerAdvancedTools()
+	s.registerResources()
+	s.registerPrompts()
 	return s
 }
 
@@ -98,11 +103,32 @@ func (s *Server) ensureConnected(ctx context.Context) (*ControlClient, error) {
 		return s.client, nil
 	}
 
-	// 1. Try connecting to an already-running shared Nero instance
+	// 0. If explicit ServerURL is configured (e.g. Docker or Linux server via SSH tunnel), attach strictly to it.
+	if strings.TrimSpace(s.opts.ServerURL) != "" {
+		target := strings.TrimRight(strings.TrimSpace(s.opts.ServerURL), "/")
+		if !app.ProbeHealth(target) {
+			return nil, fmt.Errorf("configured Nero Sandbox server at %s is not healthy/reachable", target)
+		}
+		s.client = NewControlClientWithToken(target, s.opts.AuthToken)
+		s.connectedToExt = true
+		fmt.Fprintf(os.Stderr, "[nero-mcp] connected to configured Nero Sandbox at %s\n", target)
+		return s.client, nil
+	}
+
+	// 1. Try connecting to an already-running shared Nero instance via instance.json
 	if info, ok := app.DiscoverRunningInstance(s.opts.DataDir); ok {
-		s.client = NewControlClient(info.URL)
+		s.client = NewControlClientWithToken(info.URL, s.opts.AuthToken)
 		s.connectedToExt = true
 		fmt.Fprintf(os.Stderr, "[nero-mcp] attached to existing Nero Sandbox at %s (pid=%d)\n", info.URL, info.PID)
+		return s.client, nil
+	}
+
+	// 1b. Probe configured local Host:Port directly (detects Docker Compose or systemd instances cleanly)
+	probeURL := fmt.Sprintf("http://%s:%d", s.opts.Host, s.opts.Port)
+	if app.ProbeHealth(probeURL) {
+		s.client = NewControlClientWithToken(probeURL, s.opts.AuthToken)
+		s.connectedToExt = true
+		fmt.Fprintf(os.Stderr, "[nero-mcp] attached to running Nero Sandbox at %s\n", probeURL)
 		return s.client, nil
 	}
 
@@ -1008,14 +1034,31 @@ func (s *Server) registerTools() {
 		if err != nil {
 			return errRes(err)
 		}
+		proj := s.projectOrActive(in.ProjectID)
 		reqs, err := c.DoJSON(ctx, "GET", "/api/v1/inspector/requests"+buildQuery(map[string]string{
-			"project_id": s.projectOrActive(in.ProjectID),
+			"project_id": proj,
 			"errors":     "true",
 			"limit":      "100",
 		}), nil)
 		if err != nil {
 			return errRes(err)
 		}
+		whRes, _ := c.DoJSON(ctx, "GET", "/api/v1/webhooks/deliveries"+buildQuery(map[string]string{
+			"project_id": proj,
+			"limit":      "100",
+		}), nil)
+		failedWH := make([]any, 0)
+		if deliveries, ok := whRes["deliveries"].([]any); ok {
+			for _, raw := range deliveries {
+				if dm, ok := raw.(map[string]any); ok {
+					if succ, _ := dm["success"].(bool); !succ {
+						failedWH = append(failedWH, dm)
+					}
+				}
+			}
+		}
+		reqs["failed_webhook_deliveries"] = failedWH
+		reqs["failed_webhook_count"] = len(failedWH)
 		return okRes(reqs)
 	})
 

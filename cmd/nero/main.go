@@ -88,27 +88,65 @@ Run 'nero <command> --help' for command-specific options.
 `)
 }
 
+func envString(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return fallback
+}
+
+func splitCSV(s string) []string {
+	var out []string
+	for _, part := range strings.Split(s, ",") {
+		if t := strings.TrimSpace(part); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 func cmdServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	host := fs.String("host", "127.0.0.1", "Bind host (default 127.0.0.1 for local-only security)")
-	port := fs.Int("port", 8787, "HTTP port to listen on")
-	headless := fs.Bool("headless", false, "Run without serving the Web UI")
-	dataDir := fs.String("data-dir", app.DefaultDataDir(), "Persistent data directory")
-	allowWH := fs.String("allow-webhook-hosts", "", "Comma-separated non-loopback hostnames explicitly allowed for webhooks")
+	host := fs.String("host", envString("NERO_HOST", "127.0.0.1"), "Bind host (default 127.0.0.1 for local-only security; env: NERO_HOST)")
+	port := fs.Int("port", envInt("NERO_PORT", 8787), "HTTP port to listen on (env: NERO_PORT)")
+	headless := fs.Bool("headless", envBool("NERO_HEADLESS", false), "Run without serving the Web UI (env: NERO_HEADLESS)")
+	dataDir := fs.String("data-dir", app.DefaultDataDir(), "Persistent data directory (env: NERO_DATA_DIR)")
+	allowWH := fs.String("allow-webhook-hosts", envString("NERO_ALLOW_WEBHOOK_HOSTS", ""), "Comma-separated non-loopback hostnames explicitly allowed for webhooks")
+	allowedHosts := fs.String("allowed-hosts", envString("NERO_ALLOWED_HOSTS", ""), "Comma-separated extra Host headers allowed (e.g. behind Nginx/Caddy reverse proxy)")
+	authToken := fs.String("auth-token", envString("NERO_AUTH_TOKEN", ""), "Optional Bearer / X-Nero-Token protecting /api/v1/* and /ws on server deployments")
+	allowRemote := fs.Bool("allow-remote", envBool("NERO_ALLOW_REMOTE", false), "Explicitly allow binding to a non-loopback interface (e.g. 0.0.0.0 on a Linux server)")
 	seed := fs.Int64("seed", 0, "Deterministic random seed for fault injection")
 	noSeedDefaults := fs.Bool("no-seed-defaults", false, "Do not auto-create a demo bot and test users on empty database")
-	strictTG := fs.Bool("strict-telegram", false, "Enable full Strict Telegram Fidelity Mode (rate limits, initiate rule, 64-bit user IDs, strict markup/limits)")
+	strictTG := fs.Bool("strict-telegram", envBool("NERO_STRICT_TELEGRAM", false), "Enable full Strict Telegram Fidelity Mode (env: NERO_STRICT_TELEGRAM)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	var allowList []string
-	if strings.TrimSpace(*allowWH) != "" {
-		for _, h := range strings.Split(*allowWH, ",") {
-			if t := strings.TrimSpace(h); t != "" {
-				allowList = append(allowList, t)
-			}
-		}
+	if !security.IsLoopbackHost(*host) && !*allowRemote {
+		fmt.Fprintf(os.Stderr, "Refusing to bind to non-loopback host %q without --allow-remote (or NERO_ALLOW_REMOTE=1).\n", *host)
+		fmt.Fprintln(os.Stderr, "Tip: On Linux servers, bind to 127.0.0.1 and use SSH port forwarding (ssh -L 8787:127.0.0.1:8787) or a reverse proxy with --allowed-hosts and --auth-token.")
+		return 2
+	}
+	if !security.IsLoopbackHost(*host) && strings.TrimSpace(*authToken) == "" {
+		fmt.Fprintln(os.Stderr, "Warning: running on a non-loopback interface without --auth-token. Set --auth-token or NERO_AUTH_TOKEN to protect Control API routes.")
 	}
 
 	rt, err := app.Start(app.StartOptions{
@@ -116,7 +154,9 @@ func cmdServe(args []string) int {
 		Host:              *host,
 		Port:              *port,
 		Headless:          *headless,
-		AllowWebhookHosts: allowList,
+		AllowWebhookHosts: splitCSV(*allowWH),
+		AllowedHosts:      splitCSV(*allowedHosts),
+		AdminAuthToken:    *authToken,
 		FaultSeed:         *seed,
 		SeedDefaults:      !*noSeedDefaults,
 		StrictTelegram:    *strictTG,
@@ -155,9 +195,11 @@ func cmdMCP(args []string) int {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	stdio := fs.Bool("stdio", true, "Run MCP server over stdio transport (default true)")
 	dataDir := fs.String("data-dir", app.DefaultDataDir(), "Persistent data directory")
-	port := fs.Int("port", 8787, "Preferred local port if auto-starting embedded server")
+	port := fs.Int("port", envInt("NERO_PORT", 8787), "Preferred local port if auto-starting embedded server")
+	serverURL := fs.String("url", envString("NERO_URL", ""), "Optional URL of an already-running Nero Sandbox server (e.g. Docker or Linux server via SSH tunnel)")
+	authToken := fs.String("auth-token", envString("NERO_AUTH_TOKEN", ""), "Optional Bearer/X-Nero-Token when connecting to a protected server")
 	noAutoStart := fs.Bool("no-autostart", false, "Do not auto-start sandbox on startup; wait for sandbox_start tool")
-	allowWH := fs.String("allow-webhook-hosts", "", "Comma-separated non-loopback hostnames allowed for webhooks")
+	allowWH := fs.String("allow-webhook-hosts", envString("NERO_ALLOW_WEBHOOK_HOSTS", ""), "Comma-separated non-loopback hostnames allowed for webhooks")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -166,21 +208,14 @@ func cmdMCP(args []string) int {
 		return 2
 	}
 
-	var allowList []string
-	if strings.TrimSpace(*allowWH) != "" {
-		for _, h := range strings.Split(*allowWH, ",") {
-			if t := strings.TrimSpace(h); t != "" {
-				allowList = append(allowList, t)
-			}
-		}
-	}
-
 	srv := mcpserver.NewServer(mcpserver.Options{
 		DataDir:           *dataDir,
 		Host:              "127.0.0.1",
 		Port:              *port,
+		ServerURL:         *serverURL,
+		AuthToken:         *authToken,
 		AutoStart:         !*noAutoStart,
-		AllowWebhookHosts: allowList,
+		AllowWebhookHosts: splitCSV(*allowWH),
 	})
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -319,7 +354,7 @@ func cmdProject(args []string) int {
 
 func cmdBot(args []string) int {
 	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Usage: nero bot <create|list> [flags]")
+		fmt.Fprintln(os.Stderr, "Usage: nero bot <create|list|snippet|diagnose> [flags]")
 		return 2
 	}
 	sub := args[0]
@@ -329,6 +364,8 @@ func cmdBot(args []string) int {
 	username := fs.String("username", "", "Bot username")
 	firstName := fs.String("first-name", "", "Bot display name")
 	token := fs.String("token", "", "Optional custom local token")
+	lang := fs.String("lang", "rust-teloxide", "SDK language for snippet (rust-teloxide, rust-frankenstein, python-aiogram, python-ptb, js-grammy, js-telegraf, go-tgbotapi, go-telebot, csharp-telegrambot, java-telegrambots, kotlin-ktgbotapi, ruby-telegram, php, curl)")
+	botID := fs.Int64("bot-id", 0, "Target bot ID (defaults to first bot in project)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -403,6 +440,79 @@ func cmdBot(args []string) int {
 			return 1
 		}
 		fmt.Printf("Created bot %d (@%s)\n  Token:   %s\n  API URL: http://127.0.0.1:8787/bot%s\n", b.ID, b.Username, b.Token, b.Token)
+		return 0
+
+	case "snippet":
+		baseURL := envString("NERO_URL", "http://127.0.0.1:8787")
+		var bTok string
+		if client != nil {
+			baseURL = client.BaseURL
+			targetID := *botID
+			if targetID == 0 {
+				if res, err := client.DoJSON(ctx, "GET", "/api/v1/bots?project_id="+*projectID, nil); err == nil {
+					if list, ok := res["bots"].([]any); ok && len(list) > 0 {
+						if first, ok := list[0].(map[string]any); ok {
+							if idf, ok := first["id"].(float64); ok {
+								targetID = int64(idf)
+							}
+						}
+					}
+				}
+			}
+			if targetID > 0 {
+				res, err := client.DoJSON(ctx, "GET", fmt.Sprintf("/api/v1/bots/%d/snippet?lang=%s", targetID, *lang), nil)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+					return 1
+				}
+				fmt.Printf("// Nero Sandbox SDK snippet (%s)\n%s\n", res["language"], res["snippet"])
+				return 0
+			}
+		}
+		if st != nil {
+			bots, _ := st.ListBots(ctx, *projectID)
+			for _, b := range bots {
+				if *botID == 0 || b.ID == *botID {
+					bTok = b.Token
+					break
+				}
+			}
+		}
+		if bTok == "" {
+			fmt.Fprintln(os.Stderr, "No bot found in project; run 'nero bot create' or 'nero serve' first.")
+			return 1
+		}
+		snip, canon, _ := emulator.BuildBotSDKSnippet(*lang, baseURL, bTok)
+		fmt.Printf("// Nero Sandbox SDK snippet (%s)\n%s\n", canon, snip)
+		return 0
+
+	case "diagnose":
+		if client == nil {
+			fmt.Fprintln(os.Stderr, "Error: 'nero bot diagnose' requires a running Nero Sandbox instance (run 'nero serve' first).")
+			return 1
+		}
+		targetID := *botID
+		if targetID == 0 {
+			if res, err := client.DoJSON(ctx, "GET", "/api/v1/bots?project_id="+*projectID, nil); err == nil {
+				if list, ok := res["bots"].([]any); ok && len(list) > 0 {
+					if first, ok := list[0].(map[string]any); ok {
+						if idf, ok := first["id"].(float64); ok {
+							targetID = int64(idf)
+						}
+					}
+				}
+			}
+		}
+		if targetID == 0 {
+			fmt.Fprintln(os.Stderr, "No bot found in active project.")
+			return 1
+		}
+		res, err := client.DoJSON(ctx, "GET", fmt.Sprintf("/api/v1/bots/%d/diagnose", targetID), nil)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			return 1
+		}
+		printPrettyJSON(res)
 		return 0
 
 	default:

@@ -128,4 +128,23 @@ For any MCP-compliant stdio client:
 - **Transport:** `stdio`
 - **Command:** `nero` (or `npx`)
 - **Args:** `["mcp", "--stdio"]` (or `["-y", "nero-sandbox", "mcp", "--stdio"]`)
-- **Optional environment variables:** `NERO_DATA_DIR` (custom SQLite/files path), `NERO_BINARY_PATH` (explicit binary path for the npm launcher).
+- **Optional environment variables / flags:**
+  - `NERO_DATA_DIR` / `--data-dir`: custom SQLite/files path
+  - `NERO_URL` / `--url`: attach MCP directly to a running Docker or Linux server instance (e.g. `http://127.0.0.1:8787` over an SSH tunnel)
+  - `NERO_AUTH_TOKEN` / `--auth-token`: Bearer/token authentication when connecting to a protected server
+  - `NERO_BINARY_PATH`: explicit binary path for the npm launcher
+
+---
+
+## High-Signal MCP Capabilities
+
+Nero Sandbox exposes **60+ MCP tools**, **5 live MCP Resources**, and **3 MCP Prompts**:
+
+- **Fast Autonomous Debugging Tools**:
+  - `debug_diagnose_bot`: Single-call health report (polling vs webhook state, pending updates, recent Telegram API errors with actionable root-cause hints, failed webhooks, active faults, privacy mode & permissions)
+  - `bot_conversation_turn`: Atomic send-message / click-button + deterministic event-bus wait returning `bot_replies`, `inline_buttons`, `api_calls`, and `api_errors` in one call
+  - `bot_wait_for_reply`: Event-bus blocking wait (zero flaky sleeps)
+  - `bot_get_sdk_snippet`: Instant drop-in code for Rust (`teloxide`, `frankenstein`), Python, JS/TS, Go, C#, Java, Kotlin, Ruby, PHP, and `curl`
+  - `bot_settings_get` / `bot_settings_update`, `chat_send_command`, `user_set_bot_access`, `webhook_deliveries_list`, `webhook_replay`, `inspector_summary`
+- **Live MCP Resources**: `nero://status`, `nero://bots`, `nero://errors/recent`, `nero://inspector/summary`, `nero://sdk-guide`
+- **Built-in MCP Prompts**: `debug-telegram-bot`, `audit-telegram-production-edge-cases`, `test-stars-payment-flow`

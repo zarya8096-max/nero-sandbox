@@ -8,21 +8,29 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 )
 
 // ControlClient talks to a running Nero Sandbox HTTP Control API (/api/v1/*).
 type ControlClient struct {
-	BaseURL string
-	HTTP    *http.Client
+	BaseURL   string
+	AuthToken string
+	HTTP      *http.Client
 }
 
-// NewControlClient creates a local Control API client.
+// NewControlClient creates a local or remote Control API client.
 func NewControlClient(baseURL string) *ControlClient {
+	return NewControlClientWithToken(baseURL, os.Getenv("NERO_AUTH_TOKEN"))
+}
+
+// NewControlClientWithToken creates a Control API client with an explicit optional auth token.
+func NewControlClientWithToken(baseURL, authToken string) *ControlClient {
 	return &ControlClient{
-		BaseURL: strings.TrimRight(baseURL, "/"),
-		HTTP:    &http.Client{Timeout: 30 * time.Second},
+		BaseURL:   strings.TrimRight(baseURL, "/"),
+		AuthToken: strings.TrimSpace(authToken),
+		HTTP:      &http.Client{Timeout: 40 * time.Second},
 	}
 }
 
@@ -41,6 +49,10 @@ func (c *ControlClient) DoJSON(ctx context.Context, method, path string, body an
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.AuthToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.AuthToken)
+		req.Header.Set("X-Nero-Token", c.AuthToken)
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {

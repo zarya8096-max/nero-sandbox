@@ -1,0 +1,33 @@
+[Unit]
+Description=Nero Sandbox — Local Telegram Bot API Emulator & Testing Environment
+Documentation=https://github.com/zarya8096-max/nero-sandbox
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nero
+Group=nero
+EnvironmentFile=-/etc/nero-sandbox/nero.env
+ExecStart=/usr/local/bin/nero serve
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=10s
+LimitNOFILE=65536
+
+# Security Hardening (least-privilege headless server)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/nero-sandbox
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

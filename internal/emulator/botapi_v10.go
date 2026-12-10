@@ -448,6 +448,7 @@ func (s *Service) apiEditEphemeralMessageCaption(ctx context.Context, bot *stora
 	rec.Edited = true
 	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
 	_ = s.Store.UpdateMessage(ctx, rec)
+	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: bot.ProjectID, BotID: bot.ID, ChatID: chat.ID, Data: rec})
 	return 200, telegram.OK(tm)
 }
 
@@ -517,6 +518,7 @@ func (s *Service) apiEditEphemeralMessageReplyMarkup(ctx context.Context, bot *s
 	rec.Edited = true
 	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
 	_ = s.Store.UpdateMessage(ctx, rec)
+	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: bot.ProjectID, BotID: bot.ID, ChatID: chat.ID, Data: rec})
 	return 200, telegram.OK(tm)
 }
 
@@ -659,8 +661,15 @@ func (s *Service) apiSendPaidMedia(ctx context.Context, bot *storage.BotRecord, 
 
 	paidItems := make([]telegram.PaidMedia, 0, len(items))
 	for _, it := range items {
-		subP := &apiRequestParams{values: map[string]any{it.Type: it.Media}, files: p.files}
-		fRec, err := s.resolveOrStoreMediaFile(ctx, bot, subP, it.Type)
+		var fRec *storage.FileRecord
+		var err error
+		if strings.HasPrefix(it.Media, "attach://") {
+			attName := strings.TrimPrefix(it.Media, "attach://")
+			fRec, err = s.resolveOrStoreMediaFile(ctx, bot, p, attName)
+		} else {
+			subP := &apiRequestParams{values: map[string]any{it.Type: it.Media}, files: p.files}
+			fRec, err = s.resolveOrStoreMediaFile(ctx, bot, subP, it.Type)
+		}
 		if err != nil {
 			return 400, telegram.Err(400, "Bad Request: "+err.Error())
 		}
@@ -851,11 +860,31 @@ func (s *Service) apiDeleteBusinessMessages(ctx context.Context, bot *storage.Bo
 	if err := p.decodeJSONField("message_ids", &ids); err != nil || len(ids) == 0 {
 		return 400, telegram.Err(400, "Bad Request: message_ids required")
 	}
+	targetChatID := bc.UserChatID
+	if cid, ok := p.getInt64("chat_id"); ok && cid != 0 {
+		targetChatID = cid
+	}
 	for _, mid := range ids {
-		if rec, err := s.Store.GetMessage(ctx, bc.UserChatID, mid); err == nil {
+		if rec, err := s.Store.GetMessage(ctx, targetChatID, mid); err == nil {
 			rec.Deleted = true
 			_ = s.Store.UpdateMessage(ctx, rec)
+			s.Bus.Publish(events.Event{
+				Type:      "message_deleted",
+				ProjectID: bot.ProjectID,
+				BotID:     bot.ID,
+				ChatID:    targetChatID,
+				Data:      map[string]any{"chat_id": targetChatID, "message_id": mid, "business_connection_id": id},
+			})
 		}
+	}
+	if chat, err := s.Store.GetChatByID(ctx, targetChatID); err == nil {
+		_, _ = s.EnqueueUpdate(ctx, bot, telegram.Update{
+			DeletedBusinessMessages: &telegram.BusinessMessagesDeleted{
+				BusinessConnectionID: id,
+				Chat:                 s.ChatRecordToTelegram(ctx, chat),
+				MessageIDs:           ids,
+			},
+		})
 	}
 	return 200, telegram.OK(true)
 }
@@ -960,6 +989,9 @@ func (s *Service) apiSendVenue(ctx context.Context, bot *storage.BotRecord, p *a
 	if errResp != nil {
 		return code, *errResp
 	}
+	if code, errResp := s.checkBotSendGuards(ctx, bot, chat); errResp != nil {
+		return code, *errResp
+	}
 	lat, okLat := p.getFloat64("latitude")
 	lon, okLon := p.getFloat64("longitude")
 	title := p.getString("title")
@@ -1022,13 +1054,9 @@ func (s *Service) apiSendVideoNote(ctx context.Context, bot *storage.BotRecord, 
 }
 
 func (s *Service) apiEditMessageMedia(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
-	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	chat, msgID, isInline, code, errResp := s.resolveEditTarget(ctx, bot.ProjectID, p)
 	if errResp != nil {
 		return code, *errResp
-	}
-	msgID, ok := p.getInt64("message_id")
-	if !ok {
-		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
 	if err != nil || rec.Deleted || rec.IsEphemeral {
@@ -1042,8 +1070,14 @@ func (s *Service) apiEditMessageMedia(ctx context.Context, bot *storage.BotRecor
 	if err := p.decodeJSONField("media", &media); err != nil || media.Type == "" {
 		return 400, telegram.Err(400, "Bad Request: valid media object required")
 	}
-	subP := &apiRequestParams{values: map[string]any{media.Type: media.Media}, files: p.files}
-	fRec, err := s.resolveOrStoreMediaFile(ctx, bot, subP, media.Type)
+	var fRec *storage.FileRecord
+	if strings.HasPrefix(media.Media, "attach://") {
+		attName := strings.TrimPrefix(media.Media, "attach://")
+		fRec, err = s.resolveOrStoreMediaFile(ctx, bot, p, attName)
+	} else {
+		subP := &apiRequestParams{values: map[string]any{media.Type: media.Media}, files: p.files}
+		fRec, err = s.resolveOrStoreMediaFile(ctx, bot, subP, media.Type)
+	}
 	if err != nil {
 		return 400, telegram.Err(400, "Bad Request: "+err.Error())
 	}
@@ -1070,17 +1104,17 @@ func (s *Service) apiEditMessageMedia(ctx context.Context, bot *storage.BotRecor
 	rec.Edited = true
 	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
 	_ = s.Store.UpdateMessage(ctx, rec)
+	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: bot.ProjectID, BotID: bot.ID, ChatID: chat.ID, Data: rec})
+	if isInline {
+		return 200, telegram.OK(true)
+	}
 	return 200, telegram.OK(tm)
 }
 
 func (s *Service) apiEditOrStopLiveLocation(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams, stop bool) (int, telegram.APIResponse) {
-	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	chat, msgID, isInline, code, errResp := s.resolveEditTarget(ctx, bot.ProjectID, p)
 	if errResp != nil {
 		return code, *errResp
-	}
-	msgID, ok := p.getInt64("message_id")
-	if !ok {
-		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
 	if err != nil || rec.Deleted {
@@ -1100,6 +1134,10 @@ func (s *Service) apiEditOrStopLiveLocation(ctx context.Context, bot *storage.Bo
 	rec.Edited = true
 	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
 	_ = s.Store.UpdateMessage(ctx, rec)
+	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: bot.ProjectID, BotID: bot.ID, ChatID: chat.ID, Data: rec})
+	if isInline {
+		return 200, telegram.OK(true)
+	}
 	return 200, telegram.OK(tm)
 }
 

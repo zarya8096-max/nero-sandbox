@@ -40,6 +40,8 @@ func (p *apiRequestParams) getString(key string) string {
 	switch t := v.(type) {
 	case string:
 		return t
+	case json.Number:
+		return t.String()
 	case float64:
 		if t == float64(int64(t)) {
 			return strconv.FormatInt(int64(t), 10)
@@ -63,15 +65,20 @@ func (p *apiRequestParams) getInt64(key string) (int64, bool) {
 		return 0, false
 	}
 	switch t := v.(type) {
+	case json.Number:
+		if n, err := t.Int64(); err == nil {
+			return n, true
+		}
+		if f, err := t.Float64(); err == nil {
+			return int64(f), true
+		}
+		return 0, false
 	case float64:
 		return int64(t), true
 	case int64:
 		return t, true
 	case int:
 		return int64(t), true
-	case json.Number:
-		n, err := t.Int64()
-		return n, err == nil
 	case string:
 		s := strings.TrimSpace(t)
 		if s == "" {
@@ -95,6 +102,9 @@ func (p *apiRequestParams) getFloat64(key string) (float64, bool) {
 		return 0, false
 	}
 	switch t := v.(type) {
+	case json.Number:
+		f, err := t.Float64()
+		return f, err == nil
 	case float64:
 		return t, true
 	case int:
@@ -120,6 +130,9 @@ func (p *apiRequestParams) getBool(key string) bool {
 	case string:
 		b, _ := strconv.ParseBool(strings.TrimSpace(t))
 		return b
+	case json.Number:
+		f, err := t.Float64()
+		return err == nil && f != 0
 	case float64:
 		return t != 0
 	default:
@@ -174,7 +187,17 @@ func parseAPIRequest(r *http.Request, maxUploadBytes int64) (*apiRequestParams, 
 		if maxUploadBytes <= 0 {
 			maxUploadBytes = 20 * 1024 * 1024
 		}
-		if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+		// Cap total request body safely (64 MiB default or maxUploadBytes + 8 MiB) to prevent OOM DoS
+		bodyCap := maxUploadBytes + 8*1024*1024
+		if bodyCap < 64*1024*1024 {
+			bodyCap = 64 * 1024 * 1024
+		}
+		r.Body = io.NopCloser(io.LimitReader(r.Body, bodyCap))
+		memLimit := maxUploadBytes
+		if memLimit > 32*1024*1024 {
+			memLimit = 32 * 1024 * 1024
+		}
+		if err := r.ParseMultipartForm(memLimit); err != nil {
 			return nil, fmt.Errorf("parse multipart form: %w", err)
 		}
 		if r.MultipartForm != nil {
@@ -225,7 +248,9 @@ func parseAPIRequest(r *http.Request, maxUploadBytes int64) (*apiRequestParams, 
 		params.raw = string(trimmed)
 		if len(trimmed) > 0 {
 			var obj map[string]any
-			if err := json.Unmarshal(trimmed, &obj); err != nil {
+			dec := json.NewDecoder(bytes.NewReader(trimmed))
+			dec.UseNumber()
+			if err := dec.Decode(&obj); err != nil {
 				return nil, fmt.Errorf("invalid JSON body: %w", err)
 			}
 			for k, v := range obj {
@@ -236,16 +261,17 @@ func parseAPIRequest(r *http.Request, maxUploadBytes int64) (*apiRequestParams, 
 	return params, nil
 }
 
-// handleBotFileDownload serves /file/bot<TOKEN>/<file_path> securely from FilesDir.
+// handleBotFileDownload serves /file/bot<TOKEN>/<file_path> (and /file/bot<TOKEN>/test/<file_path>) securely from FilesDir.
 func (s *Service) handleBotFileDownload(w http.ResponseWriter, r *http.Request) {
-	rest := strings.TrimPrefix(r.URL.Path, "/file/bot")
+	normPath := "/" + strings.TrimLeft(r.URL.Path, "/")
+	rest := strings.TrimPrefix(normPath, "/file/bot")
 	idx := strings.Index(rest, "/")
 	if idx <= 0 {
 		writeTGJSON(w, http.StatusNotFound, telegram.Err(404, "Not Found"))
 		return
 	}
 	token := rest[:idx]
-	filePath := rest[idx+1:]
+	filePath := strings.TrimPrefix(rest[idx+1:], "test/")
 
 	bot, err := s.Store.GetBotByToken(r.Context(), token)
 	if err != nil {
@@ -277,10 +303,11 @@ func (s *Service) handleBotFileDownload(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(data)
 }
 
-// handleBotAPI handles all /bot<TOKEN>/<METHOD> Telegram Bot API calls.
+// handleBotAPI handles all /bot<TOKEN>/<METHOD> (and /bot<TOKEN>/test/<METHOD>) Telegram Bot API calls.
 func (s *Service) handleBotAPI(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	rest := strings.TrimPrefix(r.URL.Path, "/bot")
+	normPath := "/" + strings.TrimLeft(r.URL.Path, "/")
+	rest := strings.TrimPrefix(normPath, "/bot")
 	idx := strings.Index(rest, "/")
 	if idx <= 0 || idx == len(rest)-1 {
 		writeTGJSON(w, http.StatusNotFound, telegram.Err(404, "Not Found: expected /bot<TOKEN>/<method>"))
@@ -288,6 +315,9 @@ func (s *Service) handleBotAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	token := rest[:idx]
 	method := strings.Trim(rest[idx+1:], "/")
+	if strings.HasPrefix(strings.ToLower(method), "test/") {
+		method = strings.Trim(method[5:], "/")
+	}
 
 	bot, err := s.Store.GetBotByToken(r.Context(), token)
 	if err != nil {
@@ -833,6 +863,21 @@ func (s *Service) apiGetUpdates(ctx context.Context, bot *storage.BotRecord, p *
 
 	if hasOffset && offset > 0 {
 		_ = s.Store.AcknowledgeUpdatesBefore(ctx, bot.ID, offset)
+	} else if hasOffset && offset < 0 {
+		// Real Telegram Bot API spec: negative offset returns the last -offset updates
+		// and forgets all previous updates in the queue.
+		if allPending, perr := s.Store.ListPendingUpdates(ctx, bot.ID, 0, 1000, nil); perr == nil && len(allPending) > 0 {
+			keep := int(-offset)
+			if keep < len(allPending) {
+				cutoffID := allPending[len(allPending)-keep].UpdateID
+				_ = s.Store.AcknowledgeUpdatesBefore(ctx, bot.ID, cutoffID)
+				offset = cutoffID
+			} else {
+				offset = 0
+			}
+		} else {
+			offset = 0
+		}
 	}
 
 	fetch := func() ([]telegram.Update, error) {
@@ -1049,17 +1094,43 @@ func (s *Service) apiSendMessage(ctx context.Context, bot *storage.BotRecord, p 
 	return 200, telegram.OK(saved)
 }
 
+// resolveEditTarget resolves either (chat_id, message_id) or inline_message_id (format: im_<chatID>_<msgID>).
+func (s *Service) resolveEditTarget(ctx context.Context, projectID string, p *apiRequestParams) (*storage.ChatRecord, int64, bool, int, *telegram.APIResponse) {
+	if inlineID := strings.TrimSpace(p.getString("inline_message_id")); inlineID != "" {
+		if strings.HasPrefix(inlineID, "im_") {
+			parts := strings.Split(strings.TrimPrefix(inlineID, "im_"), "_")
+			if len(parts) == 2 {
+				cid, err1 := strconv.ParseInt(parts[0], 10, 64)
+				mid, err2 := strconv.ParseInt(parts[1], 10, 64)
+				if err1 == nil && err2 == nil {
+					if chat, cerr := s.Store.GetChatByID(ctx, cid); cerr == nil {
+						return chat, mid, true, 0, nil
+					}
+				}
+			}
+		}
+		resp := telegram.Err(400, "Bad Request: MESSAGE_ID_INVALID")
+		return nil, 0, true, 400, &resp
+	}
+	chat, code, errResp := s.resolveChat(ctx, projectID, p, "chat_id")
+	if errResp != nil {
+		return nil, 0, false, code, errResp
+	}
+	msgID, ok := p.getInt64("message_id")
+	if !ok {
+		resp := telegram.Err(400, "Bad Request: message_id is required")
+		return nil, 0, false, 400, &resp
+	}
+	return chat, msgID, false, 0, nil
+}
+
 func (s *Service) apiEditMessageText(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
-	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	chat, msgID, isInline, code, errResp := s.resolveEditTarget(ctx, bot.ProjectID, p)
 	if errResp != nil {
 		return code, *errResp
 	}
 	if ok, retry, reason := s.RateLimiter.Allow(bot.ID, chat.ID, chat.Type); !ok {
 		return 429, telegram.ErrWithRetry(429, reason, retry)
-	}
-	msgID, ok := p.getInt64("message_id")
-	if !ok {
-		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rawText := p.getString("text")
 	if rawText == "" {
@@ -1093,7 +1164,8 @@ func (s *Service) apiEditMessageText(ctx context.Context, bot *storage.BotRecord
 		}
 	}
 
-	if tm.Text == text && (rawMarkup == "" || rawMarkup == rec.ReplyMarkupJSON) {
+	entitiesSame := telegram.MustMarshalJSON(tm.Entities) == telegram.MustMarshalJSON(ents)
+	if tm.Text == text && entitiesSame && (rawMarkup == "" || rawMarkup == rec.ReplyMarkupJSON) {
 		return 400, telegram.Err(400, "Bad Request: message is not modified: specified new message content and reply markup are exactly the same as a current content and reply markup of the message")
 	}
 	tm.Text = text
@@ -1110,17 +1182,16 @@ func (s *Service) apiEditMessageText(ctx context.Context, bot *storage.BotRecord
 		return 500, telegram.Err(500, err.Error())
 	}
 	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: bot.ProjectID, BotID: bot.ID, ChatID: chat.ID, Data: rec})
+	if isInline {
+		return 200, telegram.OK(true)
+	}
 	return 200, telegram.OK(tm)
 }
 
 func (s *Service) apiEditMessageCaption(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
-	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	chat, msgID, isInline, code, errResp := s.resolveEditTarget(ctx, bot.ProjectID, p)
 	if errResp != nil {
 		return code, *errResp
-	}
-	msgID, ok := p.getInt64("message_id")
-	if !ok {
-		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
 	if err != nil || rec.Deleted || rec.IsEphemeral {
@@ -1159,17 +1230,16 @@ func (s *Service) apiEditMessageCaption(ctx context.Context, bot *storage.BotRec
 	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
 	_ = s.Store.UpdateMessage(ctx, rec)
 	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: bot.ProjectID, BotID: bot.ID, ChatID: chat.ID, Data: rec})
+	if isInline {
+		return 200, telegram.OK(true)
+	}
 	return 200, telegram.OK(tm)
 }
 
 func (s *Service) apiEditMessageReplyMarkup(ctx context.Context, bot *storage.BotRecord, p *apiRequestParams) (int, telegram.APIResponse) {
-	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
+	chat, msgID, isInline, code, errResp := s.resolveEditTarget(ctx, bot.ProjectID, p)
 	if errResp != nil {
 		return code, *errResp
-	}
-	msgID, ok := p.getInt64("message_id")
-	if !ok {
-		return 400, telegram.Err(400, "Bad Request: message_id is required")
 	}
 	rec, err := s.Store.GetMessage(ctx, chat.ID, msgID)
 	if err != nil || rec.Deleted || rec.IsEphemeral {
@@ -1185,6 +1255,9 @@ func (s *Service) apiEditMessageReplyMarkup(ctx context.Context, bot *storage.Bo
 	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
 	_ = s.Store.UpdateMessage(ctx, rec)
 	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: bot.ProjectID, BotID: bot.ID, ChatID: chat.ID, Data: rec})
+	if isInline {
+		return 200, telegram.OK(true)
+	}
 	return 200, telegram.OK(tm)
 }
 

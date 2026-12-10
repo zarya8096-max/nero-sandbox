@@ -18,8 +18,8 @@ Developing and testing Telegram bots usually requires creating real BotFather to
 **Nero Sandbox** replaces that entire loop with a single local binary:
 
 - **100% local & offline-capable** — zero cloud dependency, zero telemetry, zero real BotFather tokens required.
-- **Drop-in Telegram Bot API emulator** — point your existing bot (`aiogram`, `python-telegram-bot`, `pyTelegramBotAPI`, `Telegraf`, `grammY`, `node-telegram-bot-api`, `go-telegram-bot-api`, `Telebot`, PHP, or raw HTTP) to `http://127.0.0.1:8787/bot<TOKEN>/<method>`.
-- **Native Model Context Protocol (MCP) server** — lets AI coding agents (Claude Code, Claude Desktop, OpenAI Codex, Google Antigravity, Cursor, OpenCode) launch the sandbox, send messages, click inline buttons, simulate Telegram Stars payments, inspect errors, and assert behavior autonomously.
+- **Drop-in Telegram Bot API emulator** — point your existing bot in **any language** (Rust `teloxide`/`frankenstein`, Python `aiogram`/`python-telegram-bot`/`pyTelegramBotAPI`, JS/TS `Telegraf`/`grammY`/`node-telegram-bot-api`, Go `go-telegram-bot-api`/`Telebot`, C# `Telegram.Bot`, Java `TelegramBots`, Kotlin `ktgbotapi`, Ruby, PHP, or raw HTTP) to `http://127.0.0.1:8787/bot<TOKEN>/<method>`. Run `nero bot snippet --lang rust-teloxide` for instant copy-paste setup!
+- **Native Model Context Protocol (MCP) server** — 60+ structured tools (including `debug_diagnose_bot`, `bot_conversation_turn`, `bot_wait_for_reply`, `bot_get_sdk_snippet`), 5 live MCP Resources, and 3 debugging Prompts for Claude Code, Claude Desktop, OpenAI Codex, Google Antigravity, Cursor, and OpenCode.
 - **Embedded React + TypeScript Web UI** — compiled directly into the single Go binary (no separate Node.js runtime required to run).
 - **Headless automated test runner** — declarative YAML/JSON scenarios with 16 timeout-aware assertions, snapshots, JSON & JUnit XML reports, and CI exit codes.
 
@@ -39,7 +39,16 @@ Developing and testing Telegram bots usually requires creating real BotFather to
 
 ## Quick Start
 
-### 1. Run from Source (Go 1.26+)
+### 1. One-Command Install on Linux & macOS
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/zarya8096-max/nero-sandbox/main/scripts/install.sh | bash
+nero serve
+```
+
+For headless **Linux Servers** (`systemd` service, `.deb` packages for Debian/Ubuntu, SSH tunneling, and reverse-proxy auth), see [docs/LINUX_SERVER.md](docs/LINUX_SERVER.md).
+
+### 2. Run from Source (Go 1.26+)
 
 ```bash
 git clone https://github.com/zarya8096-max/nero-sandbox.git
@@ -89,7 +98,7 @@ session = AiohttpSession(api=TelegramAPIServer.from_base("http://127.0.0.1:8787"
 bot = Bot(token=BOT_TOKEN, session=session)
 ```
 
-See [docs/LIBRARY_COMPATIBILITY.md](docs/LIBRARY_COMPATIBILITY.md) for copy-paste examples covering `aiogram`, `python-telegram-bot`, `pyTelegramBotAPI`, `Telegraf`, `grammY`, `node-telegram-bot-api`, `go-telegram-bot-api`, `Telebot`, PHP, and `curl`.
+See [docs/LIBRARY_COMPATIBILITY.md](docs/LIBRARY_COMPATIBILITY.md) for copy-paste examples covering **Rust** (`teloxide`, `frankenstein`), **Python** (`aiogram`, `python-telegram-bot`, `pyTelegramBotAPI`), **JS/TS** (`Telegraf`, `grammY`, `node-telegram-bot-api`), **Go** (`go-telegram-bot-api`, `Telebot`), **C#** (`Telegram.Bot`), **Java** (`TelegramBots`), **Kotlin** (`ktgbotapi`), **Ruby**, **PHP**, and `curl` — or run `nero bot snippet --lang <sdk>`.
 
 ---
 

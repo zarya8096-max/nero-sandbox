@@ -35,10 +35,10 @@ func RegisterScenarioRunner(h ScenarioRunnerHook) {
 func (s *Service) Handler() http.Handler {
 	controlMux := http.NewServeMux()
 	s.registerControlRoutes(controlMux)
-	guardedControl := security.LocalGuardMiddleware(s.Security.BindHost, controlMux)
+	guardedControl := security.LocalGuardMiddlewareWithConfig(s.Security, controlMux)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
+		p := "/" + strings.TrimLeft(r.URL.Path, "/")
 		switch {
 		case strings.HasPrefix(p, "/bot"):
 			s.handleBotAPI(w, r)
@@ -50,7 +50,7 @@ func (s *Service) Handler() http.Handler {
 			guardedControl.ServeHTTP(w, r)
 		default:
 			if s.uiHandler != nil {
-				security.LocalGuardMiddleware(s.Security.BindHost, s.uiHandler).ServeHTTP(w, r)
+				security.LocalGuardMiddlewareWithConfig(s.Security, s.uiHandler).ServeHTTP(w, r)
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
@@ -64,11 +64,15 @@ func (s *Service) Handler() http.Handler {
 }
 
 func (s *Service) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	if s.Security.AdminAuthToken != "" && !security.CheckAdminAuth(r, s.Security.AdminAuthToken) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
+	}
 	upgrader := websocket.Upgrader{
 		ReadBufferSize:  1024,
 		WriteBufferSize: 4096,
 		CheckOrigin: func(req *http.Request) bool {
-			return security.IsAllowedOrigin(req.Header.Get("Origin"), s.Security.BindHost)
+			return security.IsAllowedOriginWithList(req.Header.Get("Origin"), s.Security.BindHost, s.Security.AllowedHosts)
 		},
 	}
 	conn, err := upgrader.Upgrade(w, r, nil)
@@ -176,6 +180,7 @@ func (s *Service) registerControlRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/stars/transactions", s.ctlStarTransactions)
 
 	mux.HandleFunc("/api/v1/webhooks/deliveries", s.ctlWebhookDeliveries)
+	mux.HandleFunc("/api/v1/webhooks/replay", s.ctlWebhookReplay)
 
 	mux.HandleFunc("/api/v1/faults", s.ctlFaults)
 	mux.HandleFunc("/api/v1/faults/", s.ctlFaultByID)
@@ -184,6 +189,7 @@ func (s *Service) registerControlRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/inspector/requests", s.ctlInspectorRequests)
 	mux.HandleFunc("/api/v1/inspector/requests/", s.ctlInspectorRequestByID)
 	mux.HandleFunc("/api/v1/inspector/export", s.ctlInspectorExport)
+	mux.HandleFunc("/api/v1/inspector/summary", s.ctlInspectorSummary)
 
 	mux.HandleFunc("/api/v1/snapshots", s.ctlSnapshots)
 	mux.HandleFunc("/api/v1/snapshots/restore", s.ctlSnapshotRestore)
@@ -552,10 +558,15 @@ func (s *Service) ctlBots(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) ctlBotByID(w http.ResponseWriter, r *http.Request) {
-	idStr := strings.TrimPrefix(r.URL.Path, "/api/v1/bots/")
-	id, err := strconv.ParseInt(idStr, 10, 64)
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/bots/")
+	parts := strings.SplitN(rest, "/", 2)
+	id, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid bot id")
+		return
+	}
+	if len(parts) == 2 && parts[1] != "" {
+		s.handleBotSubroute(w, r, id, strings.Trim(parts[1], "/"))
 		return
 	}
 	switch r.Method {

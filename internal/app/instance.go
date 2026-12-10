@@ -63,6 +63,8 @@ type StartOptions struct {
 	Port              int
 	Headless          bool
 	AllowWebhookHosts []string
+	AllowedHosts      []string
+	AdminAuthToken    string
 	FaultSeed         int64
 	SeedDefaults      bool
 	StrictTelegram    bool
@@ -106,6 +108,8 @@ func Start(opts StartOptions) (*Runtime, error) {
 	secCfg := security.DefaultConfig()
 	secCfg.BindHost = opts.Host
 	secCfg.AllowWebhookHosts = opts.AllowWebhookHosts
+	secCfg.AllowedHosts = opts.AllowedHosts
+	secCfg.AdminAuthToken = opts.AdminAuthToken
 
 	var fidCfg *emulator.FidelityConfig
 	if opts.StrictTelegram {

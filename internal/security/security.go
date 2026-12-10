@@ -28,8 +28,22 @@ var (
 type Config struct {
 	BindHost            string
 	AllowWebhookHosts   []string
+	AllowedHosts        []string // Extra Host headers allowed (e.g. behind a Linux reverse proxy)
+	AdminAuthToken      string   // Optional Bearer / X-Nero-Token protecting Control API & WS on remote Linux servers
 	MaxUploadBytes      int64
 	RedactTokensDefault bool
+}
+
+// IsLoopbackHost reports whether host refers to a local loopback bind target.
+func IsLoopbackHost(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	if h == "" || strings.EqualFold(h, "localhost") || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback()
+	}
+	return false
 }
 
 // DefaultConfig returns secure local-first defaults.
@@ -85,6 +99,11 @@ func ValidateWebhookURL(rawURL string, allowHosts []string) error {
 
 // IsAllowedHostHeader checks Host header against DNS rebinding attacks for local listeners.
 func IsAllowedHostHeader(hostHeader string, bindHost string) bool {
+	return IsAllowedHostHeaderWithList(hostHeader, bindHost, nil)
+}
+
+// IsAllowedHostHeaderWithList validates Host header against loopback, bindHost, and explicit AllowedHosts.
+func IsAllowedHostHeaderWithList(hostHeader string, bindHost string, allowedHosts []string) bool {
 	if hostHeader == "" {
 		return true
 	}
@@ -96,8 +115,23 @@ func IsAllowedHostHeader(hostHeader string, bindHost string) bool {
 	if strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" {
 		return true
 	}
+	for _, ah := range allowedHosts {
+		trimmed := strings.TrimSpace(ah)
+		if trimmed == "*" || strings.EqualFold(trimmed, host) {
+			return true
+		}
+	}
 	if bindHost != "" && bindHost != "127.0.0.1" && bindHost != "localhost" {
-		if bindHost == "0.0.0.0" || bindHost == "::" || strings.EqualFold(host, bindHost) {
+		if bindHost == "0.0.0.0" || bindHost == "::" {
+			// When bound to all interfaces without an explicit AllowedHosts list,
+			// allow direct IP access or configured hosts; if AllowedHosts is specified, enforce it strictly above.
+			if len(allowedHosts) == 0 {
+				return true
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				return true
+			}
+		} else if strings.EqualFold(host, bindHost) {
 			return true
 		}
 	}
@@ -106,6 +140,11 @@ func IsAllowedHostHeader(hostHeader string, bindHost string) bool {
 
 // IsAllowedOrigin checks Origin header for Control API and WebSocket requests.
 func IsAllowedOrigin(origin string, bindHost string) bool {
+	return IsAllowedOriginWithList(origin, bindHost, nil)
+}
+
+// IsAllowedOriginWithList checks Origin header against loopback, bindHost, and explicit AllowedHosts.
+func IsAllowedOriginWithList(origin string, bindHost string, allowedHosts []string) bool {
 	if origin == "" {
 		return true
 	}
@@ -113,20 +152,53 @@ func IsAllowedOrigin(origin string, bindHost string) bool {
 	if err != nil {
 		return false
 	}
-	return IsAllowedHostHeader(u.Host, bindHost)
+	return IsAllowedHostHeaderWithList(u.Host, bindHost, allowedHosts)
+}
+
+// CheckAdminAuth validates an optional AdminAuthToken against Authorization Bearer, X-Nero-Token, or ?token=.
+func CheckAdminAuth(r *http.Request, expectedToken string) bool {
+	if strings.TrimSpace(expectedToken) == "" {
+		return true
+	}
+	if h := strings.TrimSpace(r.Header.Get("X-Nero-Token")); h == expectedToken {
+		return true
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		if strings.TrimSpace(auth[7:]) == expectedToken {
+			return true
+		}
+	}
+	if q := strings.TrimSpace(r.URL.Query().Get("token")); q == expectedToken {
+		return true
+	}
+	return false
 }
 
 // LocalGuardMiddleware protects Control API routes against DNS rebinding and cross-origin attacks,
 // and attaches defensive HTTP security headers.
 func LocalGuardMiddleware(bindHost string, next http.Handler) http.Handler {
+	cfg := DefaultConfig()
+	cfg.BindHost = bindHost
+	return LocalGuardMiddlewareWithConfig(cfg, next)
+}
+
+// LocalGuardMiddlewareWithConfig enforces Host/Origin DNS rebinding protection, security headers,
+// and optional AdminAuthToken for Control API routes (health endpoint stays accessible for probes).
+func LocalGuardMiddlewareWithConfig(cfg Config, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !IsAllowedHostHeader(r.Host, bindHost) {
+		if !IsAllowedHostHeaderWithList(r.Host, cfg.BindHost, cfg.AllowedHosts) {
 			http.Error(w, `{"error":"forbidden host header (DNS rebinding protection)"}`, http.StatusForbidden)
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" && !IsAllowedOrigin(origin, bindHost) {
+		if origin := r.Header.Get("Origin"); origin != "" && !IsAllowedOriginWithList(origin, cfg.BindHost, cfg.AllowedHosts) {
 			http.Error(w, `{"error":"forbidden origin"}`, http.StatusForbidden)
 			return
+		}
+		if cfg.AdminAuthToken != "" && r.URL.Path != "/api/v1/health" && strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			if !CheckAdminAuth(r, cfg.AdminAuthToken) {
+				http.Error(w, `{"error":"unauthorized: valid Bearer or X-Nero-Token required"}`, http.StatusUnauthorized)
+				return
+			}
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")

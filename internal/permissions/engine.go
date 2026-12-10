@@ -160,5 +160,32 @@ func (e *Engine) ShouldBotReceiveGroupMessage(ctx context.Context, bot *storage.
 	if isReplyToBot {
 		return true
 	}
+	if bot.Username != "" && containsBotMention(text, bot.Username) {
+		return true
+	}
 	return false
+}
+
+func containsBotMention(text, username string) bool {
+	target := "@" + strings.ToLower(strings.TrimPrefix(username, "@"))
+	lower := strings.ToLower(text)
+	for i := 0; i < len(lower); {
+		idx := strings.Index(lower[i:], target)
+		if idx < 0 {
+			return false
+		}
+		start := i + idx
+		end := start + len(target)
+		leftOK := start == 0 || !isUsernameChar(lower[start-1])
+		rightOK := end == len(lower) || !isUsernameChar(lower[end])
+		if leftOK && rightOK {
+			return true
+		}
+		i = end
+	}
+	return false
+}
+
+func isUsernameChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
 }
