@@ -190,6 +190,9 @@ export const App: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const activeChatIdRef = useRef<number>(0);
+  const msgSearchRef = useRef<string>('');
+  const wsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -269,6 +272,14 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+  }, [activeChatId]);
+
+  useEffect(() => {
+    msgSearchRef.current = msgSearch;
+  }, [msgSearch]);
+
+  useEffect(() => {
     void loadWorkspace(projectId);
   }, [projectId, loadWorkspace]);
 
@@ -276,43 +287,122 @@ export const App: React.FC = () => {
     void loadMessages(projectId, activeChatId, msgSearch);
   }, [projectId, activeChatId, msgSearch, loadMessages]);
 
-  // Live WebSocket stream
+  const scheduleWorkspaceRefresh = useCallback(() => {
+    if (wsRefreshTimerRef.current) {
+      clearTimeout(wsRefreshTimerRef.current);
+    }
+    wsRefreshTimerRef.current = setTimeout(() => {
+      wsRefreshTimerRef.current = null;
+      void loadWorkspace(projectId);
+    }, 150);
+  }, [projectId, loadWorkspace]);
+
+  // Live WebSocket stream (stays open across chat switches & search typing; patches state directly)
   useEffect(() => {
     if (typeof WebSocket === 'undefined') return;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws?project_id=${encodeURIComponent(projectId)}`);
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onmessage = (ev) => {
-      try {
-        const parsed = JSON.parse(ev.data) as LiveEvent;
-        setTimeline((prev) => [parsed, ...prev].slice(0, 200));
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-        if (parsed.type === 'message_created' || parsed.type === 'message_edited' || parsed.type === 'message_deleted') {
-          void loadMessages(projectId, activeChatId, msgSearch);
-        } else if (parsed.type === 'api_request') {
-          const req = parsed.data as APIRequestLog;
-          setRequests((prev) => [req, ...prev].slice(0, 150));
-        } else if (parsed.type === 'chat_action') {
-          const d = parsed.data as { action?: string; chat_id?: number };
-          if (d?.chat_id === activeChatId && d.action) {
-            setChatAction(d.action);
-            setTimeout(() => setChatAction(''), 3000);
-          }
-        } else if (parsed.type === 'callback_answered') {
-          const d = parsed.data as { text?: string; show_alert?: boolean };
-          if (d?.text) showToast((d.show_alert ? '[Alert] ' : '') + d.text);
-          void loadWorkspace(projectId);
-        } else if (parsed.type === 'payment_updated' || parsed.type === 'webhook_delivery' || parsed.type === 'state_reset' || parsed.type === 'update_queued') {
-          void loadWorkspace(projectId);
-          void loadMessages(projectId, activeChatId, msgSearch);
+    const connect = () => {
+      if (cancelled) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws?project_id=${encodeURIComponent(projectId)}`);
+      ws.onopen = () => setWsConnected(true);
+      ws.onclose = () => {
+        setWsConnected(false);
+        if (!cancelled) {
+          reconnectTimer = setTimeout(connect, 1500);
         }
-      } catch {
-        // ignore malformed frame
-      }
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(ev.data) as LiveEvent;
+          setTimeline((prev) => [parsed, ...prev].slice(0, 200));
+
+          const curChat = activeChatIdRef.current;
+          const curSearch = msgSearchRef.current;
+
+          if (parsed.type === 'message_created') {
+            const msg = parsed.data as MessageRecord | undefined;
+            if (msg && msg.chat_id === curChat && !curSearch) {
+              setMessages((prev) => (prev.some((m) => m.message_id === msg.message_id && m.chat_id === msg.chat_id) ? prev : [...prev, msg]));
+            } else if (curSearch && parsed.chat_id === curChat) {
+              void loadMessages(projectId, curChat, curSearch);
+            }
+          } else if (parsed.type === 'message_edited') {
+            const msg = parsed.data as MessageRecord | undefined;
+            if (msg && msg.chat_id === curChat && !curSearch) {
+              setMessages((prev) => {
+                const idx = prev.findIndex((m) => m.chat_id === msg.chat_id && m.message_id === msg.message_id);
+                if (idx >= 0) {
+                  const next = prev.slice();
+                  next[idx] = msg;
+                  return next;
+                }
+                return prev;
+              });
+            } else if (parsed.chat_id === curChat) {
+              void loadMessages(projectId, curChat, curSearch);
+            }
+          } else if (parsed.type === 'message_deleted') {
+            const d = parsed.data as { chat_id?: number; message_id?: number; ephemeral_message_id?: number } | undefined;
+            if (d && d.chat_id === curChat) {
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (
+                    (d.message_id && m.message_id === d.message_id) ||
+                    (d.ephemeral_message_id && m.ephemeral_message_id === d.ephemeral_message_id)
+                  ) {
+                    return { ...m, deleted: true };
+                  }
+                  return m;
+                })
+              );
+            }
+          } else if (parsed.type === 'api_request') {
+            const req = parsed.data as APIRequestLog;
+            setRequests((prev) => [req, ...prev].slice(0, 150));
+          } else if (parsed.type === 'update_queued') {
+            const upd = parsed.data as UpdateRecord | undefined;
+            if (upd) {
+              setUpdates((prev) => [upd, ...prev].slice(0, 50));
+            }
+          } else if (parsed.type === 'webhook_delivery') {
+            const wh = parsed.data as WebhookDeliveryRecord | undefined;
+            if (wh) {
+              setWebhooks((prev) => [wh, ...prev].slice(0, 50));
+            }
+          } else if (parsed.type === 'chat_action') {
+            const d = parsed.data as { action?: string; chat_id?: number };
+            if (d?.chat_id === curChat && d.action) {
+              setChatAction(d.action);
+              setTimeout(() => setChatAction(''), 3000);
+            }
+          } else if (parsed.type === 'callback_answered') {
+            const d = parsed.data as { text?: string; show_alert?: boolean };
+            if (d?.text) showToast((d.show_alert ? '[Alert] ' : '') + d.text);
+            scheduleWorkspaceRefresh();
+          } else if (parsed.type === 'payment_updated' || parsed.type === 'state_reset') {
+            scheduleWorkspaceRefresh();
+            if (parsed.type === 'state_reset') {
+              void loadMessages(projectId, curChat, curSearch);
+            }
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      };
     };
-    return () => ws.close();
-  }, [projectId, activeChatId, msgSearch, loadMessages, loadWorkspace, showToast]);
+
+    connect();
+    return () => {
+      cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (wsRefreshTimerRef.current) clearTimeout(wsRefreshTimerRef.current);
+      if (ws) ws.close();
+    };
+  }, [projectId, loadMessages, scheduleWorkspaceRefresh, showToast]);
 
   // Keyboard shortcuts
   useEffect(() => {

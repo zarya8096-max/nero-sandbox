@@ -5,6 +5,7 @@ import (
 	"html"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // ParseFormattedText parses text using Telegram's HTML, MarkdownV2, or legacy Markdown rules.
@@ -47,10 +48,12 @@ var allowedHTMLTags = map[string]string{
 }
 
 type openHTMLTag struct {
-	name       string
-	entityType string
-	url        string
-	startUTF16 int
+	name          string
+	entityType    string
+	url           string
+	language      string
+	customEmojiID string
+	startUTF16    int
 }
 
 func parseHTML(raw string) (string, []MessageEntity, error) {
@@ -89,11 +92,24 @@ func parseHTML(raw string) (string, []MessageEntity, error) {
 				stack = stack[:len(stack)-1]
 				length := utf16Pos - top.startUTF16
 				if length > 0 {
+					// Real Telegram behavior: <pre><code class="language-go">...</code></pre> collapses
+					// into a single "pre" entity with language="go" rather than duplicate pre + code entities.
+					if top.entityType == "pre" && len(entities) > 0 {
+						last := entities[len(entities)-1]
+						if last.Type == "code" && last.Offset == top.startUTF16 && last.Length == length {
+							if top.language == "" && last.Language != "" {
+								top.language = last.Language
+							}
+							entities = entities[:len(entities)-1]
+						}
+					}
 					entities = append(entities, MessageEntity{
-						Type:   top.entityType,
-						Offset: top.startUTF16,
-						Length: length,
-						URL:    top.url,
+						Type:          top.entityType,
+						Offset:        top.startUTF16,
+						Length:        length,
+						URL:           top.url,
+						Language:      top.language,
+						CustomEmojiID: top.customEmojiID,
 					})
 				}
 			} else {
@@ -107,7 +123,7 @@ func parseHTML(raw string) (string, []MessageEntity, error) {
 				if !ok {
 					return "", nil, fmt.Errorf("Bad Request: can't parse entities: Unsupported start tag %q at byte offset %d", tagName, i)
 				}
-				var linkURL string
+				var linkURL, codeLang, emojiID string
 				if tagName == "span" {
 					if !strings.Contains(tagBody, `class="tg-spoiler"`) && !strings.Contains(tagBody, `class='tg-spoiler'`) {
 						return "", nil, fmt.Errorf("Bad Request: can't parse entities: Tag \"span\" must have class=\"tg-spoiler\" at byte offset %d", i)
@@ -120,14 +136,35 @@ func parseHTML(raw string) (string, []MessageEntity, error) {
 					}
 					linkURL = html.UnescapeString(href)
 				}
+				if tagName == "pre" {
+					if lang, ok := extractAttr(tagBody, "language"); ok {
+						codeLang = strings.TrimSpace(lang)
+					}
+				}
+				if tagName == "code" {
+					if cls, ok := extractAttr(tagBody, "class"); ok {
+						if strings.HasPrefix(cls, "language-") {
+							codeLang = strings.TrimSpace(strings.TrimPrefix(cls, "language-"))
+						}
+					}
+				}
+				if tagName == "tg-emoji" {
+					eid, ok := extractAttr(tagBody, "emoji-id")
+					if !ok || strings.TrimSpace(eid) == "" {
+						return "", nil, fmt.Errorf("Bad Request: can't parse entities: Tag \"tg-emoji\" must have non-empty attribute \"emoji-id\" at byte offset %d", i)
+					}
+					emojiID = strings.TrimSpace(eid)
+				}
 				if tagName == "blockquote" && strings.Contains(strings.ToLower(tagBody), "expandable") {
 					entType = "expandable_blockquote"
 				}
 				stack = append(stack, openHTMLTag{
-					name:       tagName,
-					entityType: entType,
-					url:        linkURL,
-					startUTF16: utf16Pos,
+					name:          tagName,
+					entityType:    entType,
+					url:           linkURL,
+					language:      codeLang,
+					customEmojiID: emojiID,
+					startUTF16:    utf16Pos,
 				})
 			}
 			i += closeIdx + 2
@@ -233,9 +270,11 @@ func parseMarkdownV2(raw string) (string, []MessageEntity, error) {
 			startByte := i
 			i += 3
 			// Optional language line
+			var codeLang string
 			if nl := strings.IndexByte(raw[i:], '\n'); nl >= 0 {
 				langLine := raw[i : i+nl]
 				if !strings.Contains(langLine, "```") {
+					codeLang = strings.TrimSpace(langLine)
 					i += nl + 1
 				}
 			}
@@ -259,7 +298,7 @@ func parseMarkdownV2(raw string) (string, []MessageEntity, error) {
 			if !closed {
 				return "", nil, fmt.Errorf("Bad Request: can't parse entities: Can't find end of Pre entity at byte offset %d", startByte)
 			}
-			entities = append(entities, MessageEntity{Type: "pre", Offset: startU16, Length: utf16Pos - startU16})
+			entities = append(entities, MessageEntity{Type: "pre", Offset: startU16, Length: utf16Pos - startU16, Language: codeLang})
 			continue
 		}
 
@@ -289,6 +328,65 @@ func parseMarkdownV2(raw string) (string, []MessageEntity, error) {
 			}
 			entities = append(entities, MessageEntity{Type: "code", Offset: startU16, Length: utf16Pos - startU16})
 			continue
+		}
+
+		// Inline custom emoji ![alt](tg://emoji?id=<id>)
+		if ch == '!' && i+1 < len(raw) && raw[i+1] == '[' {
+			j := i + 2
+			for j < len(raw) {
+				if raw[j] == '\\' {
+					j += 2
+					continue
+				}
+				if raw[j] == ']' {
+					break
+				}
+				j++
+			}
+			if j < len(raw) && j+1 < len(raw) && raw[j+1] == '(' {
+				k := j + 2
+				var urlBuf strings.Builder
+				for k < len(raw) {
+					if raw[k] == '\\' && k+1 < len(raw) {
+						urlBuf.WriteByte(raw[k+1])
+						k += 2
+						continue
+					}
+					if raw[k] == ')' {
+						break
+					}
+					urlBuf.WriteByte(raw[k])
+					k++
+				}
+				if k < len(raw) {
+					rawURL := urlBuf.String()
+					if !strings.HasPrefix(rawURL, "tg://emoji?id=") {
+						return "", nil, fmt.Errorf("Bad Request: can't parse entities: Custom emoji URL must start with tg://emoji?id= at byte offset %d", i)
+					}
+					emojiID := strings.TrimSpace(strings.TrimPrefix(rawURL, "tg://emoji?id="))
+					if emojiID == "" {
+						return "", nil, fmt.Errorf("Bad Request: can't parse entities: Custom emoji id must not be empty at byte offset %d", i)
+					}
+					innerPlain, innerEnts, err := parseMarkdownV2(raw[i+2 : j])
+					if err != nil {
+						return "", nil, err
+					}
+					startU16 := utf16Pos
+					appendStr(innerPlain)
+					for _, ie := range innerEnts {
+						ie.Offset += startU16
+						entities = append(entities, ie)
+					}
+					entities = append(entities, MessageEntity{
+						Type:          "custom_emoji",
+						Offset:        startU16,
+						Length:        utf16Pos - startU16,
+						CustomEmojiID: emojiID,
+					})
+					i = k + 1
+					continue
+				}
+			}
 		}
 
 		// Inline link [text](url)
@@ -383,9 +481,65 @@ func parseMarkdownV2(raw string) (string, []MessageEntity, error) {
 			continue
 		}
 
-		// Blockquote marker '>' allowed at start of line
-		if ch == '>' && (i == 0 || raw[i-1] == '\n') {
-			i++
+		// Multi-line Blockquote ('>...') or Expandable Blockquote ('**>...||') at start of line
+		if (i == 0 || raw[i-1] == '\n') && (ch == '>' || strings.HasPrefix(raw[i:], "**>")) {
+			expandable := false
+			qPos := i
+			if strings.HasPrefix(raw[i:], "**>") {
+				expandable = true
+				qPos = i + 3
+			} else {
+				qPos = i + 1
+			}
+			var qLines []string
+			for {
+				nl := strings.IndexByte(raw[qPos:], '\n')
+				var line string
+				if nl < 0 {
+					line = raw[qPos:]
+					qPos = len(raw)
+				} else {
+					line = raw[qPos : qPos+nl]
+					qPos += nl + 1
+				}
+				qLines = append(qLines, line)
+				if qPos >= len(raw) || raw[qPos] != '>' {
+					break
+				}
+				qPos++ // consume '>' of next line
+			}
+			joined := strings.Join(qLines, "\n")
+			if expandable {
+				if !strings.HasSuffix(joined, "||") {
+					return "", nil, fmt.Errorf("Bad Request: can't parse entities: Can't find end of ExpandableBlockquote entity at byte offset %d", i)
+				}
+				joined = strings.TrimSuffix(joined, "||")
+			}
+			innerPlain, innerEnts, err := parseMarkdownV2(joined)
+			if err != nil {
+				return "", nil, err
+			}
+			startU16 := utf16Pos
+			appendStr(innerPlain)
+			for _, ie := range innerEnts {
+				ie.Offset += startU16
+				entities = append(entities, ie)
+			}
+			entType := "blockquote"
+			if expandable {
+				entType = "expandable_blockquote"
+			}
+			if utf16Pos > startU16 {
+				entities = append(entities, MessageEntity{
+					Type:   entType,
+					Offset: startU16,
+					Length: utf16Pos - startU16,
+				})
+			}
+			if qPos < len(raw) && raw[qPos-1] == '\n' {
+				appendStr("\n")
+			}
+			i = qPos
 			continue
 		}
 
@@ -460,8 +614,9 @@ func parseLegacyMarkdown(raw string) (string, []MessageEntity, error) {
 }
 
 func decodeRuneAt(s string, idx int) (rune, int) {
-	for _, r := range s[idx:] {
-		return r, len(string(r))
+	r, w := utf8.DecodeRuneInString(s[idx:])
+	if w <= 0 {
+		return 0, 1
 	}
-	return 0, 1
+	return r, w
 }

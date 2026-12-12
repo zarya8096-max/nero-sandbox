@@ -13,6 +13,7 @@ import (
 	"github.com/zarya8096-max/nero-sandbox/internal/emulator"
 	"github.com/zarya8096-max/nero-sandbox/internal/security"
 	"github.com/zarya8096-max/nero-sandbox/internal/storage"
+	"github.com/zarya8096-max/nero-sandbox/internal/telegram"
 )
 
 func BenchmarkSendMessageAPI(b *testing.B) {
@@ -81,6 +82,17 @@ func BenchmarkListMessagesPagination(b *testing.B) {
 		msgs, total, err := store.ListMessages(ctx, "default", 100001, "", 50, (i*50)%1950)
 		if err != nil || total != 2000 || len(msgs) == 0 {
 			b.Fatalf("pagination failed: err=%v total=%d len=%d", err, total, len(msgs))
+		}
+	}
+}
+
+func BenchmarkExtractEntities(b *testing.B) {
+	text := "🚀 Run /help or /ping@nero_demo_bot! Ask @alice_dev, explore #rust_lang, check $TON, mail ops@example.com or see https://nero.dev/docs."
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ents := telegram.ExtractEntities(text)
+		if len(ents) != 7 {
+			b.Fatalf("expected 7 entities, got %d", len(ents))
 		}
 	}
 }

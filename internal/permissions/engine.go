@@ -3,11 +3,13 @@ package permissions
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/zarya8096-max/nero-sandbox/internal/storage"
+	"github.com/zarya8096-max/nero-sandbox/internal/telegram"
 )
 
 // Action represents a privileged or standard chat action checked by the permission engine.
@@ -21,6 +23,9 @@ const (
 	ActionRestrictMember Action = "restrict_member"
 	ActionPromoteMember  Action = "promote_member"
 	ActionPostChannel    Action = "post_channel"
+	ActionChangeInfo     Action = "change_info"
+	ActionInviteUsers    Action = "invite_users"
+	ActionManageTopics   Action = "manage_topics"
 )
 
 // Engine enforces real Telegram group, supergroup, channel, and bot privacy mode rules.
@@ -36,6 +41,10 @@ func NewEngine(store *storage.Store) *Engine {
 // CheckBotAction validates whether a bot is permitted to perform an action in chat.
 func (e *Engine) CheckBotAction(ctx context.Context, bot *storage.BotRecord, chat *storage.ChatRecord, action Action) error {
 	if chat.Type == "private" {
+		switch action {
+		case ActionBanMember, ActionRestrictMember, ActionPromoteMember, ActionChangeInfo, ActionInviteUsers, ActionManageTopics:
+			return fmt.Errorf("Bad Request: method is available only for supergroups, groups and channels")
+		}
 		// In private chats, check if target user is deactivated, blocked the bot, or is another bot
 		if u, err := e.store.GetUserByID(ctx, chat.ID); err == nil {
 			if u.IsDeactivated {
@@ -96,14 +105,26 @@ func (e *Engine) CheckBotAction(ctx context.Context, bot *storage.BotRecord, cha
 		if member.Status != "creator" && !(member.Status == "administrator" && member.CanPromoteMembers) {
 			return fmt.Errorf("Bad Request: not enough rights to promote chat member")
 		}
+	case ActionChangeInfo:
+		if member.Status != "creator" && !(member.Status == "administrator" && member.CanChangeInfo) {
+			return fmt.Errorf("Bad Request: not enough rights to change chat info")
+		}
+	case ActionInviteUsers:
+		if member.Status != "creator" && !(member.Status == "administrator" && member.CanInviteUsers) {
+			return fmt.Errorf("Bad Request: not enough rights to manage invite links")
+		}
+	case ActionManageTopics:
+		if member.Status != "creator" && !(member.Status == "administrator" && member.CanManageChat) {
+			return fmt.Errorf("Bad Request: not enough rights to manage forum topics")
+		}
 	}
 	return nil
 }
 
 // CheckUserCanSend validates whether a virtual user can send a message to a chat.
 func (e *Engine) CheckUserCanSend(ctx context.Context, user *storage.UserRecord, chat *storage.ChatRecord) error {
-	if user.IsBanned {
-		return fmt.Errorf("user %d is globally banned in sandbox", user.ID)
+	if user.IsDeactivated {
+		return fmt.Errorf("user %d is deactivated", user.ID)
 	}
 	if chat.Type == "private" {
 		return nil
@@ -123,6 +144,12 @@ func (e *Engine) CheckUserCanSend(ctx context.Context, user *storage.UserRecord,
 	}
 	if member.Status == "restricted" && !member.CanSendMessages {
 		return fmt.Errorf("user %d is restricted from sending messages in chat %d", user.ID, chat.ID)
+	}
+	if (chat.Type == "group" || chat.Type == "supergroup") && member.Status == "member" && chat.PermissionsJSON != "" && chat.PermissionsJSON != "{}" {
+		var perms telegram.ChatPermissions
+		if json.Unmarshal([]byte(chat.PermissionsJSON), &perms) == nil && !perms.CanSendMessages {
+			return fmt.Errorf("chat permissions forbid regular members from sending messages in chat %d", chat.ID)
+		}
 	}
 	return nil
 }

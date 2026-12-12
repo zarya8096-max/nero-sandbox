@@ -3,7 +3,8 @@ package telegram
 import (
 	"encoding/json"
 	"strings"
-	"unicode/utf16"
+	"unicode"
+	"unicode/utf8"
 )
 
 // APIResponse is the standard Telegram Bot API envelope.
@@ -119,12 +120,15 @@ type ChatMemberUpdated struct {
 	NewChatMember ChatMember `json:"new_chat_member"`
 }
 
-// MessageEntity represents one special entity in a text message (bot_command, mention, hashtag, url).
+// MessageEntity represents one special entity in a text message (bot_command, mention, hashtag, url, pre, custom_emoji, text_mention).
 type MessageEntity struct {
-	Type   string `json:"type"`
-	Offset int    `json:"offset"`
-	Length int    `json:"length"`
-	URL    string `json:"url,omitempty"`
+	Type          string `json:"type"`
+	Offset        int    `json:"offset"`
+	Length        int    `json:"length"`
+	URL           string `json:"url,omitempty"`
+	User          *User  `json:"user,omitempty"`
+	Language      string `json:"language,omitempty"`
+	CustomEmojiID string `json:"custom_emoji_id,omitempty"`
 }
 
 // PhotoSize represents one size of a photo or a file/sticker thumbnail.
@@ -320,12 +324,19 @@ type WebAppInfo struct {
 }
 
 // InlineKeyboardButton represents one button of an inline keyboard.
+// Exactly one of the optional action fields must be set per Telegram Bot API spec.
 type InlineKeyboardButton struct {
-	Text         string      `json:"text"`
-	URL          string      `json:"url,omitempty"`
-	CallbackData string      `json:"callback_data,omitempty"`
-	WebApp       *WebAppInfo `json:"web_app,omitempty"`
-	Pay          bool        `json:"pay,omitempty"`
+	Text                         string         `json:"text"`
+	URL                          string         `json:"url,omitempty"`
+	CallbackData                 string         `json:"callback_data,omitempty"`
+	WebApp                       *WebAppInfo    `json:"web_app,omitempty"`
+	LoginURL                     map[string]any `json:"login_url,omitempty"`
+	SwitchInlineQuery            *string        `json:"switch_inline_query,omitempty"`
+	SwitchInlineQueryCurrentChat *string        `json:"switch_inline_query_current_chat,omitempty"`
+	SwitchInlineQueryChosenChat  map[string]any `json:"switch_inline_query_chosen_chat,omitempty"`
+	CopyText                     map[string]any `json:"copy_text,omitempty"`
+	CallbackGame                 map[string]any `json:"callback_game,omitempty"`
+	Pay                          bool           `json:"pay,omitempty"`
 }
 
 // InlineKeyboardMarkup represents an inline keyboard attached to a message.
@@ -367,13 +378,16 @@ type MessageID struct {
 	MessageID int64 `json:"message_id"`
 }
 
-// MessageOrigin describes the origin of a forwarded message.
+// MessageOrigin describes the origin of a forwarded message (user, hidden_user, chat, channel).
 type MessageOrigin struct {
-	Type       string `json:"type"` // user, chat, channel
-	Date       int64  `json:"date"`
-	SenderUser *User  `json:"sender_user,omitempty"`
-	Chat       *Chat  `json:"chat,omitempty"`
-	MessageID  int64  `json:"message_id,omitempty"`
+	Type            string `json:"type"` // user, hidden_user, chat, channel
+	Date            int64  `json:"date"`
+	SenderUser      *User  `json:"sender_user,omitempty"`
+	SenderUserName  string `json:"sender_user_name,omitempty"`
+	SenderChat      *Chat  `json:"sender_chat,omitempty"`
+	Chat            *Chat  `json:"chat,omitempty"`
+	MessageID       int64  `json:"message_id,omitempty"`
+	AuthorSignature string `json:"author_signature,omitempty"`
 }
 
 // Message represents a Telegram message (supporting up to Bot API 10.5).
@@ -383,6 +397,8 @@ type Message struct {
 	BusinessConnectionID string                `json:"business_connection_id,omitempty"`
 	From                 *User                 `json:"from,omitempty"`
 	SenderChat           *Chat                 `json:"sender_chat,omitempty"`
+	AuthorSignature      string                `json:"author_signature,omitempty"`
+	HasProtectedContent  bool                  `json:"has_protected_content,omitempty"`
 	Date                 int64                 `json:"date"`
 	Chat                 Chat                  `json:"chat"`
 	IsTopicMessage       bool                  `json:"is_topic_message,omitempty"`
@@ -574,64 +590,290 @@ type BotShortDescription struct {
 	ShortDescription string `json:"short_description"`
 }
 
-// ExtractEntities parses basic Telegram entities (bot_command, mention, hashtag, url)
-// using UTF-16 code unit offsets as mandated by the Telegram Bot API specification.
+// ExtractEntities parses Telegram automatic entities (bot_command, mention, hashtag, cashtag, url, email)
+// anywhere in text using exact UTF-16 code unit offsets and zero per-rune slice allocations.
 func ExtractEntities(text string) []MessageEntity {
 	if text == "" {
 		return nil
 	}
 	var entities []MessageEntity
 	utf16Offset := 0
+	prevIsBoundary := true
+
 	i := 0
 	for i < len(text) {
-		r := rune(text[i])
-		if r >= 0x80 {
-			// Decode full rune
-			for _, rr := range text[i:] {
-				r = rr
-				break
+		r, width := utf8.DecodeRuneInString(text[i:])
+		if prevIsBoundary {
+			switch r {
+			case '/':
+				if endByte, endU16, ok := matchBotCommand(text[i:]); ok {
+					entities = append(entities, MessageEntity{
+						Type:   "bot_command",
+						Offset: utf16Offset,
+						Length: endU16,
+					})
+					i += endByte
+					utf16Offset += endU16
+					prevIsBoundary = false
+					continue
+				}
+			case '@':
+				if endByte, endU16, ok := matchMention(text[i:]); ok {
+					entities = append(entities, MessageEntity{
+						Type:   "mention",
+						Offset: utf16Offset,
+						Length: endU16,
+					})
+					i += endByte
+					utf16Offset += endU16
+					prevIsBoundary = false
+					continue
+				}
+			case '#':
+				if endByte, endU16, ok := matchHashtag(text[i:]); ok {
+					entities = append(entities, MessageEntity{
+						Type:   "hashtag",
+						Offset: utf16Offset,
+						Length: endU16,
+					})
+					i += endByte
+					utf16Offset += endU16
+					prevIsBoundary = false
+					continue
+				}
+			case '$':
+				if endByte, endU16, ok := matchCashtag(text[i:]); ok {
+					entities = append(entities, MessageEntity{
+						Type:   "cashtag",
+						Offset: utf16Offset,
+						Length: endU16,
+					})
+					i += endByte
+					utf16Offset += endU16
+					prevIsBoundary = false
+					continue
+				}
+			default:
+				if strings.HasPrefix(text[i:], "http://") || strings.HasPrefix(text[i:], "https://") {
+					if endByte, endU16, ok := matchURL(text[i:]); ok {
+						entities = append(entities, MessageEntity{
+							Type:   "url",
+							Offset: utf16Offset,
+							Length: endU16,
+						})
+						i += endByte
+						utf16Offset += endU16
+						prevIsBoundary = false
+						continue
+					}
+				} else if isEmailStartChar(r) {
+					if endByte, endU16, ok := matchEmail(text[i:]); ok {
+						entities = append(entities, MessageEntity{
+							Type:   "email",
+							Offset: utf16Offset,
+							Length: endU16,
+						})
+						i += endByte
+						utf16Offset += endU16
+						prevIsBoundary = false
+						continue
+					}
+				}
 			}
 		}
-		if i == 0 || text[i-1] == ' ' || text[i-1] == '\n' || text[i-1] == '\t' {
-			end := i
-			for end < len(text) && text[end] != ' ' && text[end] != '\n' && text[end] != '\t' {
-				end++
-			}
-			token := text[i:end]
-			tokenUTF16Len := len(utf16.Encode([]rune(token)))
-			switch {
-			case i == 0 && strings.HasPrefix(token, "/") && len(token) > 1:
-				entities = append(entities, MessageEntity{
-					Type:   "bot_command",
-					Offset: utf16Offset,
-					Length: tokenUTF16Len,
-				})
-			case strings.HasPrefix(token, "@") && len(token) > 1:
-				entities = append(entities, MessageEntity{
-					Type:   "mention",
-					Offset: utf16Offset,
-					Length: tokenUTF16Len,
-				})
-			case strings.HasPrefix(token, "#") && len(token) > 1:
-				entities = append(entities, MessageEntity{
-					Type:   "hashtag",
-					Offset: utf16Offset,
-					Length: tokenUTF16Len,
-				})
-			case strings.HasPrefix(token, "http://") || strings.HasPrefix(token, "https://"):
-				entities = append(entities, MessageEntity{
-					Type:   "url",
-					Offset: utf16Offset,
-					Length: tokenUTF16Len,
-				})
-			}
+
+		prevIsBoundary = isEntityBoundaryRune(r)
+		if r > 0xFFFF {
+			utf16Offset += 2
+		} else {
+			utf16Offset++
 		}
-		// Advance one rune
-		runeLen := len(string(r))
-		utf16Offset += len(utf16.Encode([]rune{r}))
-		i += runeLen
+		i += width
 	}
 	return entities
+}
+
+func isEntityBoundaryRune(r rune) bool {
+	return unicode.IsSpace(r) || r == '(' || r == '[' || r == '{' || r == '<' || r == '"' || r == '\'' || r == ',' || r == ';' || r == ':'
+}
+
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+func matchBotCommand(s string) (int, int, bool) {
+	// s[0] == '/'
+	j := 1
+	for j < len(s) && isASCIIWordByte(s[j]) && j <= 64 {
+		j++
+	}
+	if j == 1 {
+		return 0, 0, false
+	}
+	if j < len(s) && s[j] == '@' {
+		atPos := j
+		j++
+		for j < len(s) && isASCIIWordByte(s[j]) && (j-atPos-1) < 32 {
+			j++
+		}
+		if j-atPos-1 < 3 {
+			return 0, 0, false
+		}
+	}
+	// Do not match paths like /foo/bar as bot_command
+	if j < len(s) && s[j] == '/' {
+		return 0, 0, false
+	}
+	return j, j, true
+}
+
+func matchMention(s string) (int, int, bool) {
+	// s[0] == '@'
+	j := 1
+	for j < len(s) && isASCIIWordByte(s[j]) && (j-1) < 32 {
+		j++
+	}
+	if j <= 1 {
+		return 0, 0, false
+	}
+	// Reject email-like @domain.com mentions
+	if j < len(s) && s[j] == '.' && j+1 < len(s) && isASCIIWordByte(s[j+1]) {
+		return 0, 0, false
+	}
+	return j, j, true
+}
+
+func matchHashtag(s string) (int, int, bool) {
+	// s[0] == '#'
+	j := 1
+	u16 := 1
+	count := 0
+	for j < len(s) && count < 64 {
+		r, w := utf8.DecodeRuneInString(s[j:])
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			break
+		}
+		j += w
+		count++
+		if r > 0xFFFF {
+			u16 += 2
+		} else {
+			u16++
+		}
+	}
+	if count == 0 {
+		return 0, 0, false
+	}
+	return j, u16, true
+}
+
+func matchCashtag(s string) (int, int, bool) {
+	// s[0] == '$'
+	j := 1
+	for j < len(s) && s[j] >= 'A' && s[j] <= 'Z' && (j-1) < 8 {
+		j++
+	}
+	if j <= 1 {
+		return 0, 0, false
+	}
+	if j < len(s) {
+		r, _ := utf8.DecodeRuneInString(s[j:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return 0, 0, false
+		}
+	}
+	return j, j, true
+}
+
+func matchURL(s string) (int, int, bool) {
+	j := 0
+	for j < len(s) {
+		r, w := utf8.DecodeRuneInString(s[j:])
+		if unicode.IsSpace(r) || r == '<' || r == '>' || r == '"' {
+			break
+		}
+		j += w
+	}
+	if j <= len("http://") {
+		return 0, 0, false
+	}
+	// Trim trailing sentence punctuation and unmatched closing brackets
+	for j > 0 {
+		last := s[j-1]
+		if last == '.' || last == ',' || last == '!' || last == '?' || last == ';' || last == ':' || last == '\'' {
+			j--
+			continue
+		}
+		if last == ')' || last == ']' {
+			openCh := byte('(')
+			if last == ']' {
+				openCh = '['
+			}
+			opens := strings.Count(s[:j], string(openCh))
+			closes := strings.Count(s[:j], string(last))
+			if closes > opens {
+				j--
+				continue
+			}
+		}
+		break
+	}
+	if j <= len("http://") || !strings.Contains(s[len("http://"):j], ".") {
+		return 0, 0, false
+	}
+	return j, utf16Len(s[:j]), true
+}
+
+func isEmailStartChar(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func isEmailLocalByte(b byte) bool {
+	return isASCIIWordByte(b) || b == '.' || b == '%' || b == '+' || b == '-'
+}
+
+func isEmailDomainByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+}
+
+func matchEmail(s string) (int, int, bool) {
+	j := 0
+	for j < len(s) && isEmailLocalByte(s[j]) {
+		j++
+	}
+	if j == 0 || j >= len(s) || s[j] != '@' {
+		return 0, 0, false
+	}
+	at := j
+	j++
+	domStart := j
+	for j < len(s) && isEmailDomainByte(s[j]) {
+		j++
+	}
+	for j > domStart && s[j-1] == '.' {
+		j--
+	}
+	domain := s[domStart:j]
+	dot := strings.LastIndexByte(domain, '.')
+	if dot <= 0 || len(domain)-dot-1 < 2 {
+		return 0, 0, false
+	}
+	if at == 0 || j <= domStart {
+		return 0, 0, false
+	}
+	return j, j, true
 }
 
 // OK creates a successful Telegram APIResponse.

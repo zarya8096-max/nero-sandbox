@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -107,6 +109,7 @@ func NewService(store *storage.Store, cfg Config) (*Service, error) {
 		heldUpdate:  make(map[int64]*telegram.Update),
 	}
 	wh.SetReplyExecutor(svc.ExecuteWebhookReply)
+	wh.SetEnforceAllowedDefaults(func() bool { return svc.Fidelity().EnforceAllowedUpdatesDefaults })
 
 	// Ensure default project exists
 	ctx := context.Background()
@@ -318,21 +321,14 @@ func (s *Service) EnqueueUpdate(ctx context.Context, bot *storage.BotRecord, upd
 
 func (s *Service) persistAndDispatchUpdate(ctx context.Context, bot *storage.BotRecord, upd telegram.Update) (*storage.UpdateRecord, error) {
 	rec := &storage.UpdateRecord{
-		ProjectID:   bot.ProjectID,
-		BotID:       bot.ID,
-		UpdateType:  upd.UpdateType(),
-		PayloadJSON: "{}",
+		ProjectID:  bot.ProjectID,
+		BotID:      bot.ID,
+		UpdateType: upd.UpdateType(),
 	}
-	if err := s.Store.CreateUpdate(ctx, rec); err != nil {
-		return nil, err
-	}
-	upd.UpdateID = rec.UpdateID
-	payloadBytes, err := json.Marshal(upd)
-	if err != nil {
-		return nil, err
-	}
-	rec.PayloadJSON = string(payloadBytes)
-	if err := s.Store.UpdateUpdatePayload(ctx, rec.UpdateID, rec.PayloadJSON); err != nil {
+	if err := s.Store.CreateUpdateWithPayload(ctx, rec, func(updateID int64) string {
+		upd.UpdateID = updateID
+		return telegram.MustMarshalJSON(upd)
+	}); err != nil {
 		return nil, err
 	}
 
@@ -399,6 +395,27 @@ func (s *Service) SendUserMessage(ctx context.Context, in SendUserMessageInput) 
 		return nil, err
 	}
 
+	// Real Telegram behavior: if a user previously blocked the bot and now sends a message / /start in DM,
+	// Telegram unblocks the bot and delivers a my_chat_member (kicked -> member) update first!
+	if chat.Type == "private" && user.IsBanned {
+		user.IsBanned = false
+		_ = s.Store.UpdateUser(ctx, user)
+		var unblockBots []storage.BotRecord
+		if in.BotID > 0 {
+			if b, berr := s.Store.GetBotByID(ctx, in.BotID); berr == nil {
+				unblockBots = append(unblockBots, *b)
+			}
+		} else {
+			unblockBots, _ = s.Store.ListBots(ctx, projectID)
+		}
+		for i := range unblockBots {
+			s.EmitChatMemberEvent(ctx, projectID, chat, user,
+				&storage.ChatMemberRecord{ChatID: chat.ID, UserID: unblockBots[i].ID, Status: "kicked"},
+				&storage.ChatMemberRecord{ChatID: chat.ID, UserID: unblockBots[i].ID, Status: "member"},
+			)
+		}
+	}
+
 	tgUser := UserToTelegramUser(user)
 	tgChat := s.ChatRecordToTelegram(ctx, chat)
 
@@ -461,14 +478,13 @@ func (s *Service) SendUserMessage(ctx context.Context, in SendUserMessageInput) 
 		MediaType:    in.MediaType,
 		FileID:       in.FileID,
 		ReplyToMsgID: in.ReplyToMsgID,
-		PayloadJSON:  "{}",
 	}
-	if err := s.Store.CreateMessage(ctx, rec); err != nil {
+	if err := s.Store.CreateMessageWithPayload(ctx, rec, func(msgID int64) string {
+		tgMsg.MessageID = msgID
+		return telegram.MustMarshalJSON(tgMsg)
+	}); err != nil {
 		return nil, err
 	}
-	tgMsg.MessageID = rec.MessageID
-	rec.PayloadJSON = telegram.MustMarshalJSON(tgMsg)
-	_ = s.Store.UpdateMessage(ctx, rec)
 
 	s.Bus.Publish(events.Event{
 		Type:      "message_created",
@@ -558,6 +574,9 @@ func (s *Service) ClickInlineButton(ctx context.Context, in ClickButtonInput) (*
 			for _, btn := range row {
 				if (in.CallbackData != "" && btn.CallbackData == in.CallbackData) ||
 					(in.ButtonText != "" && strings.EqualFold(btn.Text, in.ButtonText)) {
+					if btn.CallbackData == "" && btn.URL != "" {
+						return nil, fmt.Errorf("URL inline button %q opens %q in client and does not emit callback_query", btn.Text, btn.URL)
+					}
 					data = btn.CallbackData
 					found = true
 					break
@@ -599,7 +618,7 @@ func (s *Service) ClickInlineButton(ctx context.Context, in ClickButtonInput) (*
 		ID:           cbID,
 		From:         UserToTelegramUser(user),
 		Message:      &tgMsg,
-		ChatInstance: fmt.Sprintf("nero_chat_%d", in.ChatID),
+		ChatInstance: computeChatInstance(bot.ID, in.ChatID),
 		Data:         data,
 	}
 	// Bot API 10.5 callback_query_mode == "inline_message_id" omits Message and sets InlineMessageID!
@@ -744,21 +763,20 @@ func (s *Service) EmitSuccessfulPaymentMessage(ctx context.Context, bot *storage
 		SuccessfulPayment: &sp,
 	}
 	rec := &storage.MessageRecord{
-		ProjectID:   bot.ProjectID,
-		BotID:       bot.ID,
-		ChatID:      chat.ID,
-		FromUserID:  user.ID,
-		IsFromBot:   false,
-		MediaType:   "successful_payment",
-		Text:        fmt.Sprintf("Payment completed: %d %s (%s)", sp.TotalAmount, sp.Currency, sp.InvoicePayload),
-		PayloadJSON: "{}",
+		ProjectID:  bot.ProjectID,
+		BotID:      bot.ID,
+		ChatID:     chat.ID,
+		FromUserID: user.ID,
+		IsFromBot:  false,
+		MediaType:  "successful_payment",
+		Text:       fmt.Sprintf("Payment completed: %d %s (%s)", sp.TotalAmount, sp.Currency, sp.InvoicePayload),
 	}
-	if err := s.Store.CreateMessage(ctx, rec); err != nil {
+	if err := s.Store.CreateMessageWithPayload(ctx, rec, func(msgID int64) string {
+		tm.MessageID = msgID
+		return telegram.MustMarshalJSON(tm)
+	}); err != nil {
 		return nil, err
 	}
-	tm.MessageID = rec.MessageID
-	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
-	_ = s.Store.UpdateMessage(ctx, rec)
 
 	s.Bus.Publish(events.Event{
 		Type:      "message_created",
@@ -784,21 +802,20 @@ func (s *Service) EmitRefundedPaymentMessage(ctx context.Context, bot *storage.B
 		RefundedPayment: &rp,
 	}
 	rec := &storage.MessageRecord{
-		ProjectID:   bot.ProjectID,
-		BotID:       bot.ID,
-		ChatID:      chat.ID,
-		FromUserID:  user.ID,
-		IsFromBot:   false,
-		MediaType:   "refunded_payment",
-		Text:        fmt.Sprintf("Payment refunded: %d %s (%s)", rp.TotalAmount, rp.Currency, rp.TelegramPaymentChargeID),
-		PayloadJSON: "{}",
+		ProjectID:  bot.ProjectID,
+		BotID:      bot.ID,
+		ChatID:     chat.ID,
+		FromUserID: user.ID,
+		IsFromBot:  false,
+		MediaType:  "refunded_payment",
+		Text:       fmt.Sprintf("Payment refunded: %d %s (%s)", rp.TotalAmount, rp.Currency, rp.TelegramPaymentChargeID),
 	}
-	if err := s.Store.CreateMessage(ctx, rec); err != nil {
+	if err := s.Store.CreateMessageWithPayload(ctx, rec, func(msgID int64) string {
+		tm.MessageID = msgID
+		return telegram.MustMarshalJSON(tm)
+	}); err != nil {
 		return nil, err
 	}
-	tm.MessageID = rec.MessageID
-	rec.PayloadJSON = telegram.MustMarshalJSON(tm)
-	_ = s.Store.UpdateMessage(ctx, rec)
 
 	s.Bus.Publish(events.Event{
 		Type:      "message_created",
@@ -875,4 +892,11 @@ func (s *Service) EmitChatMemberEvent(ctx context.Context, projectID string, cha
 			_, _ = s.EnqueueUpdate(ctx, b, telegram.Update{ChatMember: &cmuCopy})
 		}
 	}
+}
+
+func computeChatInstance(botID, chatID int64) string {
+	h := fnv.New64a()
+	_, _ = fmt.Fprintf(h, "%d:%d", botID, chatID)
+	val := int64(h.Sum64() & 0x7FFFFFFFFFFFFFFF)
+	return strconv.FormatInt(val, 10)
 }

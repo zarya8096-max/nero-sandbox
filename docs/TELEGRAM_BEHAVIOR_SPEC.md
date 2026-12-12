@@ -1,6 +1,8 @@
 # Telegram Bot API — Real-World Behavior & Sandbox Fidelity Specification
 
 > **Purpose:** This document catalogs the exact runtime rules, limits, state machines, error contracts, and subtle production edge cases of the real Telegram Bot API (`api.telegram.org`, Bot API 9.x/10.x). Its goal is to ensure a bot tested inside **Nero Sandbox** hits the **exact same bugs, edge cases, and failures** locally that it would hit in production Telegram.
+>
+> **Implementation Status:** All rules, state machines, parsers, limits, rate limiters, permission matrices, channel/`MessageOrigin`/`protect_content` semantics, and update delivery invariants in Sections 1–12 are implemented and enforced by default in Nero Sandbox (`StrictFidelityConfig`, toggleable via `NERO_FIDELITY=permissive` or `/api/v1/fidelity`).
 
 ---
 

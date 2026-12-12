@@ -216,6 +216,7 @@ func (s *Service) apiSendRichMessage(ctx context.Context, bot *storage.BotRecord
 		Text:                 richSummaryText(richObj),
 		RichMessage:          richObj,
 		ReplyMarkup:          ikm,
+		HasProtectedContent:  p.getBool("protect_content"),
 	}
 	if err := s.attachReplyTo(ctx, chat.ID, p, &tm); err != nil {
 		return 400, telegram.Err(400, err.Error())
@@ -686,10 +687,11 @@ func (s *Service) apiSendPaidMedia(ctx context.Context, bot *storage.BotRecord, 
 	pmInfo := &telegram.PaidMediaInfo{StarCount: starCount, PaidMedia: paidItems}
 	ikm, rawMarkup := parseReplyMarkup(p)
 	tm := telegram.Message{
-		Caption:         caption,
-		CaptionEntities: capEnts,
-		PaidMedia:       pmInfo,
-		ReplyMarkup:     ikm,
+		Caption:             caption,
+		CaptionEntities:     capEnts,
+		PaidMedia:           pmInfo,
+		ReplyMarkup:         ikm,
+		HasProtectedContent: p.getBool("protect_content"),
 	}
 	saved, err := s.persistBotMessage(ctx, bot, chat, tm, "paid_media", "", rawMarkup)
 	if err != nil {
@@ -1063,9 +1065,11 @@ func (s *Service) apiEditMessageMedia(ctx context.Context, bot *storage.BotRecor
 		return 400, telegram.Err(400, "Bad Request: message to edit not found")
 	}
 	var media struct {
-		Type    string `json:"type"`
-		Media   string `json:"media"`
-		Caption string `json:"caption"`
+		Type            string                   `json:"type"`
+		Media           string                   `json:"media"`
+		Caption         string                   `json:"caption"`
+		ParseMode       string                   `json:"parse_mode"`
+		CaptionEntities []telegram.MessageEntity `json:"caption_entities"`
 	}
 	if err := p.decodeJSONField("media", &media); err != nil || media.Type == "" {
 		return 400, telegram.Err(400, "Bad Request: valid media object required")
@@ -1095,8 +1099,28 @@ func (s *Service) apiEditMessageMedia(ctx context.Context, bot *storage.BotRecor
 		tm.Document = &telegram.Document{FileID: fRec.FileID, FileUniqueID: fRec.FileUniqueID, FileName: fRec.FileName, FileSize: fRec.FileSize}
 	}
 	if media.Caption != "" {
-		tm.Caption = media.Caption
-		rec.Caption = media.Caption
+		capText := media.Caption
+		capEnts := media.CaptionEntities
+		if len(capEnts) == 0 {
+			if media.ParseMode != "" && s.Fidelity().ParseModeStrict {
+				parsedText, parsedEnts, perr := telegram.ParseFormattedText(capText, media.ParseMode)
+				if perr != nil {
+					return 400, telegram.Err(400, perr.Error())
+				}
+				capText = parsedText
+				capEnts = parsedEnts
+			} else {
+				capEnts = telegram.ExtractEntities(capText)
+			}
+		}
+		if s.Fidelity().EnforceLimits {
+			if err := telegram.ValidateCaption(capText); err != nil {
+				return 400, telegram.Err(400, err.Error())
+			}
+		}
+		tm.Caption = capText
+		tm.CaptionEntities = capEnts
+		rec.Caption = capText
 	}
 	tm.EditDate = time.Now().Unix()
 	rec.FileID = fRec.FileID
@@ -1158,6 +1182,9 @@ func (s *Service) apiSetChatField(ctx context.Context, bot *storage.BotRecord, p
 	if errResp != nil {
 		return code, *errResp
 	}
+	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionChangeInfo); err != nil {
+		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
+	}
 	switch field {
 	case "title":
 		t := p.getString("title")
@@ -1187,6 +1214,9 @@ func (s *Service) apiSetChatAdminCustomTitle(ctx context.Context, bot *storage.B
 	if errResp != nil {
 		return code, *errResp
 	}
+	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionPromoteMember); err != nil {
+		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
+	}
 	uid, ok := p.getInt64("user_id")
 	if !ok {
 		return 400, telegram.Err(400, "Bad Request: user_id required")
@@ -1208,6 +1238,9 @@ func (s *Service) apiCreateOrExportInviteLink(ctx context.Context, bot *storage.
 	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
 	if errResp != nil {
 		return code, *errResp
+	}
+	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionInviteUsers); err != nil {
+		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
 	}
 	link := fmt.Sprintf("https://t.me/+nero_%s", uuid.NewString()[:12])
 	expireDate, _ := p.getInt64("expire_date")
@@ -1246,6 +1279,9 @@ func (s *Service) apiRevokeInviteLink(ctx context.Context, bot *storage.BotRecor
 	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
 	if errResp != nil {
 		return code, *errResp
+	}
+	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionInviteUsers); err != nil {
+		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
 	}
 	link := p.getString("invite_link")
 	rec, err := s.Store.RevokeChatInviteLink(ctx, chat.ID, link)
@@ -1315,6 +1351,9 @@ func (s *Service) apiEditForumTopic(ctx context.Context, bot *storage.BotRecord,
 	if errResp != nil {
 		return code, *errResp
 	}
+	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionManageTopics); err != nil {
+		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
+	}
 	threadID, ok := p.getInt64("message_thread_id")
 	if !ok {
 		return 400, telegram.Err(400, "Bad Request: message_thread_id required")
@@ -1330,6 +1369,9 @@ func (s *Service) apiDeleteForumTopic(ctx context.Context, bot *storage.BotRecor
 	chat, code, errResp := s.resolveChat(ctx, bot.ProjectID, p, "chat_id")
 	if errResp != nil {
 		return code, *errResp
+	}
+	if err := s.Permissions.CheckBotAction(ctx, bot, chat, permissions.ActionManageTopics); err != nil {
+		return permissionStatus(err), telegram.Err(permissionStatus(err), err.Error())
 	}
 	threadID, ok := p.getInt64("message_thread_id")
 	if !ok {

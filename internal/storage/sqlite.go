@@ -18,10 +18,15 @@ import (
 
 // Store provides thread-safe SQLite persistence for Nero Sandbox.
 type Store struct {
-	db         *sql.DB
-	dbPath     string
-	maxLogRows int
-	mu         sync.Mutex
+	db          *sql.DB
+	dbPath      string
+	maxLogRows  int
+	mu          sync.Mutex
+	chatSeq     map[int64]int64
+	updateSeq   int64
+	botMu       sync.RWMutex
+	botsByToken map[string]BotRecord
+	botsByID    map[int64]BotRecord
 }
 
 // Open opens (or creates) a SQLite database at dbPath and runs schema migrations.
@@ -34,7 +39,7 @@ func Open(dbPath string) (*Store, error) {
 
 	dsn := dbPath
 	if dbPath != ":memory:" && !strings.Contains(dbPath, "?") {
-		dsn = dbPath + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
+		dsn = dbPath + "?_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=mmap_size(67108864)"
 	}
 
 	db, err := sql.Open("sqlite", dsn)
@@ -53,16 +58,25 @@ func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		_, _ = db.Exec(`PRAGMA journal_mode = WAL;`)
 		_, _ = db.Exec(`PRAGMA busy_timeout = 5000;`)
+		_, _ = db.Exec(`PRAGMA cache_size = -16000;`)
+		_, _ = db.Exec(`PRAGMA temp_store = MEMORY;`)
 	}
 
 	s := &Store{
-		db:         db,
-		dbPath:     dbPath,
-		maxLogRows: 20000,
+		db:          db,
+		dbPath:      dbPath,
+		maxLogRows:  20000,
+		chatSeq:     make(map[int64]int64),
+		botsByToken: make(map[string]BotRecord),
+		botsByID:    make(map[int64]BotRecord),
 	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	var maxUpd sql.NullInt64
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(update_id), 0) FROM updates`).Scan(&maxUpd); err == nil && maxUpd.Valid {
+		s.updateSeq = maxUpd.Int64
 	}
 	return s, nil
 }
@@ -141,7 +155,56 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("record migration v3: %w", err)
 		}
 	}
+
+	// Migration v4: composite performance indexes for high-throughput chat pagination & polling
+	var v4Count int
+	_ = tx.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 4`).Scan(&v4Count)
+	if v4Count == 0 {
+		if _, err := tx.Exec(schemaV4Indexes); err != nil {
+			return fmt.Errorf("apply schema v4 indexes: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO schema_migrations (version) VALUES (4)`); err != nil {
+			return fmt.Errorf("record migration v4: %w", err)
+		}
+	}
 	return tx.Commit()
+}
+
+func (s *Store) clearCaches() {
+	s.mu.Lock()
+	s.chatSeq = make(map[int64]int64)
+	var maxUpd sql.NullInt64
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(update_id), 0) FROM updates`).Scan(&maxUpd); err == nil && maxUpd.Valid {
+		s.updateSeq = maxUpd.Int64
+	} else {
+		s.updateSeq = 0
+	}
+	s.mu.Unlock()
+
+	s.botMu.Lock()
+	s.botsByToken = make(map[string]BotRecord)
+	s.botsByID = make(map[int64]BotRecord)
+	s.botMu.Unlock()
+}
+
+func (s *Store) cacheBot(b *BotRecord) {
+	if b == nil {
+		return
+	}
+	cp := *b
+	s.botMu.Lock()
+	s.botsByToken[cp.Token] = cp
+	s.botsByID[cp.ID] = cp
+	s.botMu.Unlock()
+}
+
+func (s *Store) evictBot(id int64) {
+	s.botMu.Lock()
+	if old, ok := s.botsByID[id]; ok {
+		delete(s.botsByToken, old.Token)
+		delete(s.botsByID, id)
+	}
+	s.botMu.Unlock()
 }
 
 // EnsureDefaultProject ensures a "default" project exists and returns it.
@@ -227,6 +290,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]Project, error) {
 
 func (s *Store) DeleteProject(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
+	s.clearCaches()
 	return err
 }
 
@@ -264,7 +328,11 @@ func (s *Store) ResetProject(ctx context.Context, projectID string, keepEntities
 		_, _ = tx.ExecContext(ctx, `UPDATE users SET star_balance = 1000 WHERE project_id = ?`, projectID)
 		_, _ = tx.ExecContext(ctx, `UPDATE chats SET pinned_message_id = 0 WHERE project_id = ?`, projectID)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.clearCaches()
+	return nil
 }
 
 // --- Bots ---
@@ -333,6 +401,9 @@ func (s *Store) CreateBot(ctx context.Context, b *BotRecord) error {
 		b.WebhookLastErrorDate, b.WebhookLastErrorMessage, b.StarBalance,
 		b.SettingsJSON, b.MenuButtonJSON, b.DefaultAdminRightsJSON, b.ActiveUsernamesJSON, b.CreatedAt,
 	)
+	if err == nil {
+		s.cacheBot(b)
+	}
 	return err
 }
 
@@ -362,11 +433,37 @@ const botCols = `id, project_id, token, username, first_name, description, short
 	settings_json, menu_button_json, default_admin_rights_json, active_usernames_json, created_at`
 
 func (s *Store) GetBotByToken(ctx context.Context, token string) (*BotRecord, error) {
-	return scanBot(s.db.QueryRowContext(ctx, `SELECT `+botCols+` FROM bots WHERE token = ?`, token))
+	s.botMu.RLock()
+	if cached, ok := s.botsByToken[token]; ok {
+		s.botMu.RUnlock()
+		cp := cached
+		return &cp, nil
+	}
+	s.botMu.RUnlock()
+
+	b, err := scanBot(s.db.QueryRowContext(ctx, `SELECT `+botCols+` FROM bots WHERE token = ?`, token))
+	if err != nil {
+		return nil, err
+	}
+	s.cacheBot(b)
+	return b, nil
 }
 
 func (s *Store) GetBotByID(ctx context.Context, id int64) (*BotRecord, error) {
-	return scanBot(s.db.QueryRowContext(ctx, `SELECT `+botCols+` FROM bots WHERE id = ?`, id))
+	s.botMu.RLock()
+	if cached, ok := s.botsByID[id]; ok {
+		s.botMu.RUnlock()
+		cp := cached
+		return &cp, nil
+	}
+	s.botMu.RUnlock()
+
+	b, err := scanBot(s.db.QueryRowContext(ctx, `SELECT `+botCols+` FROM bots WHERE id = ?`, id))
+	if err != nil {
+		return nil, err
+	}
+	s.cacheBot(b)
+	return b, nil
 }
 
 func (s *Store) ListBots(ctx context.Context, projectID string) ([]BotRecord, error) {
@@ -407,11 +504,17 @@ func (s *Store) UpdateBot(ctx context.Context, b *BotRecord) error {
 		b.WebhookLastErrorDate, b.WebhookLastErrorMessage, b.StarBalance,
 		b.SettingsJSON, b.MenuButtonJSON, b.DefaultAdminRightsJSON, b.ActiveUsernamesJSON, b.ID,
 	)
+	if err == nil {
+		s.cacheBot(b)
+	}
 	return err
 }
 
 func (s *Store) DeleteBot(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM bots WHERE id = ?`, id)
+	if err == nil {
+		s.evictBot(id)
+	}
 	return err
 }
 
@@ -704,19 +807,35 @@ func (s *Store) DeleteChatMember(ctx context.Context, chatID, userID int64) erro
 // --- Messages ---
 
 func (s *Store) CreateMessage(ctx context.Context, m *MessageRecord) error {
+	return s.CreateMessageWithPayload(ctx, m, nil)
+}
+
+// CreateMessageWithPayload assigns the monotonic per-chat message_id, builds payload_json via
+// callback when provided, and executes a single atomic SQLite INSERT without a second round-trip UPDATE.
+func (s *Store) CreateMessageWithPayload(ctx context.Context, m *MessageRecord, buildPayload func(msgID int64) string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if m.MessageID == 0 {
-		var maxMsgID sql.NullInt64
-		if err := s.db.QueryRowContext(ctx, `SELECT MAX(message_id) FROM messages WHERE chat_id = ?`, m.ChatID).Scan(&maxMsgID); err != nil {
-			return err
+		cur, ok := s.chatSeq[m.ChatID]
+		if !ok {
+			var maxMsgID sql.NullInt64
+			if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(message_id), 0) FROM messages WHERE chat_id = ?`, m.ChatID).Scan(&maxMsgID); err != nil {
+				return err
+			}
+			if maxMsgID.Valid {
+				cur = maxMsgID.Int64
+			}
 		}
-		if maxMsgID.Valid {
-			m.MessageID = maxMsgID.Int64 + 1
-		} else {
-			m.MessageID = 1
-		}
+		cur++
+		s.chatSeq[m.ChatID] = cur
+		m.MessageID = cur
+	} else if m.MessageID > s.chatSeq[m.ChatID] {
+		s.chatSeq[m.ChatID] = m.MessageID
+	}
+
+	if buildPayload != nil {
+		m.PayloadJSON = buildPayload(m.MessageID)
 	}
 	now := time.Now().UTC()
 	if m.CreatedAt.IsZero() {
@@ -828,22 +947,40 @@ func (s *Store) UpdateMessage(ctx context.Context, m *MessageRecord) error {
 // --- Updates ---
 
 func (s *Store) CreateUpdate(ctx context.Context, u *UpdateRecord) error {
+	return s.CreateUpdateWithPayload(ctx, u, nil)
+}
+
+// CreateUpdateWithPayload assigns the monotonic update_id, constructs the final serialized payload,
+// and performs a single INSERT into SQLite (eliminating the second UPDATE round-trip).
+func (s *Store) CreateUpdateWithPayload(ctx context.Context, u *UpdateRecord, buildPayload func(updateID int64) string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if u.UpdateID == 0 {
+		s.updateSeq++
+		u.UpdateID = s.updateSeq
+	} else if u.UpdateID > s.updateSeq {
+		s.updateSeq = u.UpdateID
+	}
+	if buildPayload != nil {
+		u.PayloadJSON = buildPayload(u.UpdateID)
+	}
 	if u.CreatedAt.IsZero() {
 		u.CreatedAt = time.Now().UTC()
 	}
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO updates (project_id, bot_id, update_type, payload_json, acknowledged, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		u.ProjectID, u.BotID, u.UpdateType, u.PayloadJSON, boolToInt(u.Acknowledged), u.CreatedAt,
+		INSERT INTO updates (update_id, project_id, bot_id, update_type, payload_json, acknowledged, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		u.UpdateID, u.ProjectID, u.BotID, u.UpdateType, u.PayloadJSON, boolToInt(u.Acknowledged), u.CreatedAt,
 	)
 	if err != nil {
 		return err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return err
+	if u.UpdateID == 0 {
+		if id, err := res.LastInsertId(); err == nil {
+			u.UpdateID = id
+		}
 	}
-	u.UpdateID = id
 	return nil
 }
 
@@ -857,12 +994,17 @@ func (s *Store) AcknowledgeUpdatesBefore(ctx context.Context, botID, offset int6
 	return err
 }
 
+func (s *Store) AcknowledgeUpdate(ctx context.Context, botID, updateID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE updates SET acknowledged = 1 WHERE bot_id = ? AND update_id = ?`, botID, updateID)
+	return err
+}
+
 func (s *Store) AcknowledgeAllUpdates(ctx context.Context, botID int64) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE updates SET acknowledged = 1 WHERE bot_id = ?`, botID)
 	return err
 }
 
-func (s *Store) ListPendingUpdates(ctx context.Context, botID, offset int64, limit int, allowed []string) ([]UpdateRecord, error) {
+func (s *Store) ListPendingUpdates(ctx context.Context, botID, offset int64, limit int, allowed []string, excludeIfEmpty ...string) ([]UpdateRecord, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 100
 	}
@@ -876,6 +1018,13 @@ func (s *Store) ListPendingUpdates(ctx context.Context, botID, offset int64, lim
 			args = append(args, a)
 		}
 		query += ` AND update_type IN (` + strings.Join(placeholders, ",") + `)`
+	} else if len(excludeIfEmpty) > 0 {
+		placeholders := make([]string, len(excludeIfEmpty))
+		for i, ex := range excludeIfEmpty {
+			placeholders[i] = "?"
+			args = append(args, ex)
+		}
+		query += ` AND update_type NOT IN (` + strings.Join(placeholders, ",") + `)`
 	}
 	query += ` ORDER BY update_id ASC LIMIT ?`
 	args = append(args, limit)
@@ -1571,6 +1720,7 @@ func (s *Store) RestoreSnapshot(ctx context.Context, snapshotID string) (*Snapsh
 			return nil, err
 		}
 	}
+	s.clearCaches()
 	return &snap, nil
 }
 

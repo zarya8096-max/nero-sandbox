@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zarya8096-max/nero-sandbox/internal/events"
 	"github.com/zarya8096-max/nero-sandbox/internal/storage"
 	"github.com/zarya8096-max/nero-sandbox/internal/telegram"
 )
@@ -46,14 +47,20 @@ type Result struct {
 	DurationMs int64  `json:"duration_ms"`
 }
 
-// Engine evaluates timeout-aware assertions against SQLite state.
+// Engine evaluates timeout-aware assertions against SQLite state, waking immediately on live bus events when available.
 type Engine struct {
 	store *storage.Store
+	bus   *events.Bus
 }
 
 // NewEngine creates an Assertion Engine.
 func NewEngine(store *storage.Store) *Engine {
 	return &Engine{store: store}
+}
+
+// NewEngineWithBus creates an Assertion Engine that wakes instantly on live Event Bus updates.
+func NewEngineWithBus(store *storage.Store, bus *events.Bus) *Engine {
+	return &Engine{store: store, bus: bus}
 }
 
 // SupportedTypes lists every supported assertion type for schema validation.
@@ -92,6 +99,13 @@ func (e *Engine) Evaluate(ctx context.Context, projectID string, spec Spec) Resu
 	}
 	deadline := time.Now().Add(time.Duration(timeoutMs) * time.Millisecond)
 
+	var evCh <-chan events.Event
+	if e.bus != nil {
+		ch, cancel := e.bus.Subscribe(32)
+		defer cancel()
+		evCh = ch
+	}
+
 	var lastMsg string
 	for {
 		ok, msg := e.evaluateOnce(ctx, projectID, spec)
@@ -107,15 +121,22 @@ func (e *Engine) Evaluate(ctx context.Context, projectID string, spec Spec) Resu
 		if time.Now().After(deadline) {
 			break
 		}
+		timer := time.NewTimer(50 * time.Millisecond)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return Result{
 				Passed:     false,
 				Type:       spec.Type,
 				Message:    "context cancelled: " + lastMsg,
 				DurationMs: time.Since(start).Milliseconds(),
 			}
-		case <-time.After(40 * time.Millisecond):
+		case _, open := <-evCh:
+			timer.Stop()
+			if !open {
+				evCh = nil
+			}
+		case <-timer.C:
 		}
 	}
 

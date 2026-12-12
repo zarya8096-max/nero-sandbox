@@ -543,6 +543,7 @@ func TestBotAPI_BusinessConnectionsCommunitiesAndExtendedMethods(t *testing.T) {
 	_ = svc.Store.CreateChat(ctx, sg)
 	_ = svc.Store.UpsertChatMember(ctx, &storage.ChatMemberRecord{
 		ChatID: sg.ID, UserID: bot.ID, Status: "administrator",
+		CanManageChat: true, CanChangeInfo: true, CanInviteUsers: true,
 		CanSendMessages: true, CanDeleteMessages: true, CanPinMessages: true, CanRestrictMembers: true, CanPromoteMembers: true,
 	})
 

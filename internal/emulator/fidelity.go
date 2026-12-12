@@ -205,16 +205,15 @@ func (s *Service) MigrateGroupToSupergroup(ctx context.Context, oldChatID int64)
 		MigrateToChatID: newChat.ID,
 	}
 	recTo := &storage.MessageRecord{
-		ProjectID:   oldChat.ProjectID,
-		ChatID:      oldChat.ID,
-		MediaType:   "migrate_to_chat_id",
-		Text:        fmt.Sprintf("Group upgraded to supergroup %d", newChat.ID),
-		PayloadJSON: "{}",
+		ProjectID: oldChat.ProjectID,
+		ChatID:    oldChat.ID,
+		MediaType: "migrate_to_chat_id",
+		Text:      fmt.Sprintf("Group upgraded to supergroup %d", newChat.ID),
 	}
-	_ = s.Store.CreateMessage(ctx, recTo)
-	msgTo.MessageID = recTo.MessageID
-	recTo.PayloadJSON = telegram.MustMarshalJSON(msgTo)
-	_ = s.Store.UpdateMessage(ctx, recTo)
+	_ = s.Store.CreateMessageWithPayload(ctx, recTo, func(msgID int64) string {
+		msgTo.MessageID = msgID
+		return telegram.MustMarshalJSON(msgTo)
+	})
 
 	msgFrom := telegram.Message{
 		Date:              now,
@@ -222,16 +221,15 @@ func (s *Service) MigrateGroupToSupergroup(ctx context.Context, oldChatID int64)
 		MigrateFromChatID: oldChat.ID,
 	}
 	recFrom := &storage.MessageRecord{
-		ProjectID:   newChat.ProjectID,
-		ChatID:      newChat.ID,
-		MediaType:   "migrate_from_chat_id",
-		Text:        fmt.Sprintf("Migrated from group %d", oldChat.ID),
-		PayloadJSON: "{}",
+		ProjectID: newChat.ProjectID,
+		ChatID:    newChat.ID,
+		MediaType: "migrate_from_chat_id",
+		Text:      fmt.Sprintf("Migrated from group %d", oldChat.ID),
 	}
-	_ = s.Store.CreateMessage(ctx, recFrom)
-	msgFrom.MessageID = recFrom.MessageID
-	recFrom.PayloadJSON = telegram.MustMarshalJSON(msgFrom)
-	_ = s.Store.UpdateMessage(ctx, recFrom)
+	_ = s.Store.CreateMessageWithPayload(ctx, recFrom, func(msgID int64) string {
+		msgFrom.MessageID = msgID
+		return telegram.MustMarshalJSON(msgFrom)
+	})
 
 	bots, _ := s.Store.ListBots(ctx, oldChat.ProjectID)
 	for i := range bots {

@@ -829,8 +829,8 @@ func (s *Service) ctlChats(w http.ResponseWriter, r *http.Request) {
 				CanManageChat: status == "administrator", CanDeleteMessages: status == "administrator",
 				CanRestrictMembers: status == "administrator", CanPromoteMembers: status == "administrator",
 				CanPinMessages: status == "administrator", CanPostMessages: status == "administrator",
-				CanEditMessages: status == "administrator", CanInviteUsers: true,
-				CanSendMessages: true, CanSendPolls: true, CanSendOtherMsgs: true,
+				CanChangeInfo: status == "administrator", CanEditMessages: status == "administrator",
+				CanInviteUsers: true, CanSendMessages: true, CanSendPolls: true, CanSendOtherMsgs: true,
 			})
 		}
 		writeJSON(w, http.StatusCreated, c)
@@ -1002,14 +1002,33 @@ func (s *Service) ctlEditUserMessage(w http.ResponseWriter, r *http.Request) {
 
 	s.Bus.Publish(events.Event{Type: "message_edited", ProjectID: rec.ProjectID, BotID: rec.BotID, ChatID: rec.ChatID, Data: rec})
 
-	// Emit edited_message update to bot(s)
+	// Emit edited_message or edited_channel_post update to bot(s)
+	chat, _ := s.Store.GetChatByID(r.Context(), rec.ChatID)
+	buildUpd := func() telegram.Update {
+		tmCopy := tm
+		if chat != nil && chat.Type == "channel" {
+			return telegram.Update{EditedChannel: &tmCopy}
+		}
+		return telegram.Update{EditedMessage: &tmCopy}
+	}
 	botID := req.BotID
 	if botID == 0 {
 		botID = rec.BotID
 	}
 	if botID > 0 {
 		if bot, berr := s.Store.GetBotByID(r.Context(), botID); berr == nil {
-			_, _ = s.EnqueueUpdate(r.Context(), bot, telegram.Update{EditedMessage: &tm})
+			_, _ = s.EnqueueUpdate(r.Context(), bot, buildUpd())
+		}
+	} else {
+		bots, _ := s.Store.ListBots(r.Context(), rec.ProjectID)
+		for i := range bots {
+			b := &bots[i]
+			if chat != nil && (chat.Type == "group" || chat.Type == "supergroup") {
+				if !s.Permissions.ShouldBotReceiveGroupMessage(r.Context(), b, chat, req.Text, false) {
+					continue
+				}
+			}
+			_, _ = s.EnqueueUpdate(r.Context(), b, buildUpd())
 		}
 	}
 	writeJSON(w, http.StatusOK, rec)

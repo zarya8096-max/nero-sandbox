@@ -413,3 +413,8 @@ CREATE TABLE IF NOT EXISTS communities (
 	FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
 );
 `
+
+const schemaV4Indexes = `
+CREATE INDEX IF NOT EXISTS idx_messages_proj_chat_id ON messages(project_id, chat_id, id ASC);
+CREATE INDEX IF NOT EXISTS idx_updates_pending ON updates(bot_id, acknowledged, update_id ASC);
+`

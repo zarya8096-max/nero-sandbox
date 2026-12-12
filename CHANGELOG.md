@@ -2,6 +2,23 @@
 
 All notable changes to Nero Sandbox will be documented in this file.
 
+## [Unreleased] — 100% Telegram Bot API Replica Fidelity & Performance Overhaul
+
+### Fixed & Hardened (Telegram Bot API Behavioral Parity)
+- **Channel Post Identity & Signatures**: Channel messages (`type: "channel"`) now omit `from` (`From = nil`) and populate `sender_chat` plus optional `author_signature`, matching official Telegram Bot API semantics.
+- **`protect_content` & Forwarding/Copying**: Enforced `protect_content` (`has_protected_content: true`) across `sendMessage`, media sends, `sendRichMessage`, `sendPaidMedia`, `forwardMessage`, `forwardMessages`, `copyMessage`, and `copyMessages`; forwarding or copying protected messages now returns `400 Bad Request: message can't be forwarded`.
+- **Full `MessageOrigin` & `copyMessage` Overrides**: Populated structured `forward_origin` (`channel`, `chat`, `user` with `sender_user_name`, `sender_chat`, `author_signature`) and added full `copyMessage` overrides for `caption`, `parse_mode`, `reply_markup`, and `reply_to_message_id` / `reply_parameters`.
+- **Entity Extraction & Markup Parsers**: Rewrote zero-alloc `ExtractEntities` for `bot_command`, `mention`, `hashtag`, `cashtag`, `url`, and `email` anywhere in text with trailing punctuation stripping and accurate UTF-16 offsets; upgraded HTML parser (`<pre><code class="language-...">`, `<pre language>`, `<tg-emoji emoji-id>`) and MarkdownV2 parser (pre `Language`, `![alt](tg://emoji?id=...)`, multi-line `>` blockquotes, `**>...||` expandable blockquotes).
+- **Strict Inline Keyboard & Reply Markup Validation**: Enforced `InlineKeyboardButton` action exclusivity (`0` actions -> `Text buttons are unallowed`, `>1` actions -> `must specify exactly one optional action field`) across all standard action types (`url`, `callback_data`, `web_app`, `login_url`, `switch_inline_query`, `switch_inline_query_current_chat`, `switch_inline_query_chosen_chat`, `copy_text`, `callback_game`, `pay`) via `parseReplyMarkupStrict`, and rejected clicks on non-callback `url` buttons.
+- **Webhook `allowed_updates` Defaults & Per-Update Ack**: Excluded `chat_member`, `message_reaction`, and `message_reaction_count` when `allowed_updates` is empty (matching `getUpdates`) and switched webhook acknowledgment to exact per-update `AcknowledgeUpdate(botID, updateID)`.
+- **Permissions, Polls, Unpinning & DM Unblock**: Added `ActionChangeInfo`, `ActionInviteUsers`, and `ActionManageTopics`; rejected admin actions on `private` chats; enforced `chat.PermissionsJSON.CanSendMessages` on regular group members and `IsDeactivated` checks; rejected non-anonymous polls in channels (`400 Bad Request`); added `unpinAllChatMessages` + `pinned_message` service messages; added 48h/ephemeral guards on `deleteMessages`; auto-unblocked `user.IsBanned` on private DM/`/start` with `my_chat_member`; and computed FNV-1a numeric `CallbackQuery.ChatInstance`.
+
+### Performance Improvements
+- **SQLite Engine & Schema v4**: Added composite indexes (`idx_messages_proj_chat_id`, `idx_updates_pending`), memory/mmap WAL pragmas (`cache_size(-16000)`, `temp_store(MEMORY)`, `mmap_size(67108864)`), single-write `CreateMessageWithPayload` / `CreateUpdateWithPayload`, monotonic sequence counters (`chatSeq`, `updateSeq`), and SQL pushdown for `getUpdates` (`ListPendingUpdates`).
+- **Hot Path & Memory**: Added thread-safe shallow-copy bot cache in `storage`, fast-path byte scanning before regex execution in `security.RedactTokens`, fixed global token leak + stale bucket eviction in `ratelimit.Limiter`, added `<1ms` event-bus wakeups in `assertions.Engine`, and stabilized WebSocket connections + incremental UI state updates in the React SPA.
+
+---
+
 ## [Unreleased] — Bot API 10.5 Full Parity, Deep Debugging, Multi-Language SDKs, Linux Server & Supercharged MCP
 
 ### Fixed (Deep Audit & Multi-Client Debugging)

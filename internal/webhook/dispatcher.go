@@ -38,14 +38,15 @@ type ReplyExecutor func(ctx context.Context, bot *storage.BotRecord, method stri
 
 // Dispatcher delivers Telegram Updates to registered local bot webhooks safely.
 type Dispatcher struct {
-	store             *storage.Store
-	bus               *events.Bus
-	faults            *faults.Engine
-	allowWebhookHosts []string
-	policy            RetryPolicy
-	client            *http.Client
-	replyExec         ReplyExecutor
-	mu                sync.RWMutex
+	store                 *storage.Store
+	bus                   *events.Bus
+	faults                *faults.Engine
+	allowWebhookHosts     []string
+	policy                RetryPolicy
+	client                *http.Client
+	replyExec             ReplyExecutor
+	enforceAllowedDefault func() bool
+	mu                    sync.RWMutex
 }
 
 // NewDispatcher creates a new Webhook Dispatcher.
@@ -78,6 +79,14 @@ func (d *Dispatcher) SetReplyExecutor(fn ReplyExecutor) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.replyExec = fn
+}
+
+// SetEnforceAllowedDefaults configures whether default-excluded updates (chat_member, message_reaction,
+// message_reaction_count) are omitted when webhook allowed_updates is empty.
+func (d *Dispatcher) SetEnforceAllowedDefaults(fn func() bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.enforceAllowedDefault = fn
 }
 
 // SetPolicy updates retry settings at runtime.
@@ -115,7 +124,11 @@ func (d *Dispatcher) DispatchAsync(bot *storage.BotRecord, upd *storage.UpdateRe
 	if bot.WebhookURL == "" {
 		return
 	}
-	if !isAllowedUpdate(bot.WebhookAllowedJSON, upd.UpdateType) {
+	d.mu.RLock()
+	defFn := d.enforceAllowedDefault
+	d.mu.RUnlock()
+	enforceDefaults := defFn != nil && defFn()
+	if !isAllowedUpdate(bot.WebhookAllowedJSON, upd.UpdateType, enforceDefaults) {
 		return
 	}
 	botCopy := *bot
@@ -193,7 +206,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, bot *storage.BotRecord, upd *s
 					ResponseBody: respBody,
 				}
 				_ = d.store.CreateWebhookDelivery(ctx, rec)
-				_ = d.store.AcknowledgeUpdatesBefore(ctx, bot.ID, upd.UpdateID+1)
+				_ = d.store.AcknowledgeUpdate(ctx, bot.ID, upd.UpdateID)
 				if d.bus != nil {
 					d.bus.Publish(events.Event{
 						Type:      "webhook_delivery",
@@ -265,12 +278,18 @@ func (d *Dispatcher) recordError(ctx context.Context, bot *storage.BotRecord, up
 	}
 }
 
-func isAllowedUpdate(allowedJSON, updType string) bool {
+func isAllowedUpdate(allowedJSON, updType string, enforceDefaults bool) bool {
 	if strings.TrimSpace(allowedJSON) == "" || allowedJSON == "[]" || allowedJSON == "null" {
+		if enforceDefaults && (updType == "chat_member" || updType == "message_reaction" || updType == "message_reaction_count") {
+			return false
+		}
 		return true
 	}
 	var allowed []string
 	if err := json.Unmarshal([]byte(allowedJSON), &allowed); err != nil || len(allowed) == 0 {
+		if enforceDefaults && (updType == "chat_member" || updType == "message_reaction" || updType == "message_reaction_count") {
+			return false
+		}
 		return true
 	}
 	for _, a := range allowed {

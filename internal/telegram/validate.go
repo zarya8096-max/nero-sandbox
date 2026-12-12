@@ -52,6 +52,43 @@ func ValidateInlineKeyboard(ikm *InlineKeyboardMarkup) error {
 			if strings.TrimSpace(btn.Text) == "" {
 				return fmt.Errorf("Bad Request: can't parse inline keyboard button: text must not be empty")
 			}
+			actionCount := 0
+			if btn.URL != "" {
+				actionCount++
+			}
+			if btn.CallbackData != "" {
+				actionCount++
+			}
+			if btn.WebApp != nil {
+				actionCount++
+			}
+			if len(btn.LoginURL) > 0 {
+				actionCount++
+			}
+			if btn.SwitchInlineQuery != nil {
+				actionCount++
+			}
+			if btn.SwitchInlineQueryCurrentChat != nil {
+				actionCount++
+			}
+			if len(btn.SwitchInlineQueryChosenChat) > 0 {
+				actionCount++
+			}
+			if len(btn.CopyText) > 0 {
+				actionCount++
+			}
+			if len(btn.CallbackGame) > 0 {
+				actionCount++
+			}
+			if btn.Pay {
+				actionCount++
+			}
+			if actionCount == 0 {
+				return fmt.Errorf("Bad Request: can't parse inline keyboard button: Text buttons are unallowed in the inline keyboard")
+			}
+			if actionCount > 1 {
+				return fmt.Errorf("Bad Request: can't parse inline keyboard button: must specify exactly one optional action field")
+			}
 			if btn.CallbackData != "" && len([]byte(btn.CallbackData)) > MaxCallbackDataBytes {
 				return fmt.Errorf("Bad Request: BUTTON_DATA_INVALID (callback_data is %d UTF-8 bytes; max %d bytes)", len([]byte(btn.CallbackData)), MaxCallbackDataBytes)
 			}

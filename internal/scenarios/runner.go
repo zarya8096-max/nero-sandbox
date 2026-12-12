@@ -138,7 +138,7 @@ type Runner struct {
 func NewRunner(svc *emulator.Service) *Runner {
 	return &Runner{
 		svc:     svc,
-		asserts: assertions.NewEngine(svc.Store),
+		asserts: assertions.NewEngineWithBus(svc.Store, svc.Bus),
 	}
 }
 

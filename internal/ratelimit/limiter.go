@@ -38,14 +38,13 @@ type bucket struct {
 	last     time.Time
 }
 
-func (b *bucket) allow(now time.Time) (bool, int) {
+func (b *bucket) refillAndPeek(now time.Time) (bool, int) {
 	elapsed := now.Sub(b.last).Seconds()
 	if elapsed > 0 {
 		b.tokens = math.Min(b.capacity, b.tokens+elapsed*b.rate)
 		b.last = now
 	}
 	if b.tokens >= 1.0 {
-		b.tokens -= 1.0
 		return true, 0
 	}
 	needed := (1.0 - b.tokens) / b.rate
@@ -54,6 +53,13 @@ func (b *bucket) allow(now time.Time) (bool, int) {
 		retry = 1
 	}
 	return false, retry
+}
+
+func (b *bucket) consume() {
+	b.tokens -= 1.0
+	if b.tokens < 0 {
+		b.tokens = 0
+	}
 }
 
 type botChatKey struct {
@@ -131,18 +137,28 @@ func (l *Limiter) Allow(botID, chatID int64, chatType string) (bool, int, string
 	}
 	now := time.Now()
 
-	// 1. Global per-bot bucket (30 msg/s)
+	// 1. Global per-bot bucket (30 msg/s) — peek before consuming so per-chat rejection doesn't leak global tokens
 	gb := l.global[botID]
 	if gb == nil {
 		gb = &bucket{tokens: l.cfg.GlobalBurst, capacity: l.cfg.GlobalBurst, rate: l.cfg.GlobalPerSec, last: now}
 		l.global[botID] = gb
 	}
-	if ok, retry := gb.allow(now); !ok {
+	if ok, retry := gb.refillAndPeek(now); !ok {
 		return false, retry, fmt.Sprintf("Too Many Requests: retry after %d (global bot rate limit exceeded)", retry)
 	}
 
 	if chatID == 0 {
+		gb.consume()
 		return true, 0, ""
+	}
+
+	// Evict stale per-chat buckets if map grows large during long-running tests
+	if len(l.perChat) > 4096 {
+		for k, b := range l.perChat {
+			if now.Sub(b.last) > 5*time.Minute {
+				delete(l.perChat, k)
+			}
+		}
 	}
 
 	// 2. Per-chat bucket (1/s private, 20/min group/supergroup/channel)
@@ -156,8 +172,10 @@ func (l *Limiter) Allow(botID, chatID int64, chatType string) (bool, int, string
 		}
 		l.perChat[key] = cb
 	}
-	if ok, retry := cb.allow(now); !ok {
+	if ok, retry := cb.refillAndPeek(now); !ok {
 		return false, retry, fmt.Sprintf("Too Many Requests: retry after %d (%s chat rate limit exceeded)", retry, chatType)
 	}
+	gb.consume()
+	cb.consume()
 	return true, 0, ""
 }

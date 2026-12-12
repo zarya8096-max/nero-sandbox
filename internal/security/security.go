@@ -208,15 +208,33 @@ func LocalGuardMiddlewareWithConfig(cfg Config, next http.Handler) http.Handler 
 }
 
 // RedactTokens masks Telegram bot tokens in URLs, headers, and serialized payloads.
+// Fast-path byte checks avoid regex engine overhead on the vast majority of payloads.
 func RedactTokens(input string, knownTokens ...string) string {
-	out := tokenPathRe.ReplaceAllString(input, "${1}<REDACTED_TOKEN>${3}")
-	out = rawTokenRe.ReplaceAllString(out, "<REDACTED_TOKEN>")
+	if input == "" {
+		return ""
+	}
+	out := input
 	for _, tok := range knownTokens {
-		if len(tok) >= 6 {
+		if len(tok) >= 6 && strings.Contains(out, tok) {
 			out = strings.ReplaceAll(out, tok, "<REDACTED_TOKEN>")
 		}
 	}
+	if strings.Contains(out, "/bot") {
+		out = tokenPathRe.ReplaceAllString(out, "${1}<REDACTED_TOKEN>${3}")
+	}
+	if hasDigitBeforeColon(out) {
+		out = rawTokenRe.ReplaceAllString(out, "<REDACTED_TOKEN>")
+	}
 	return out
+}
+
+func hasDigitBeforeColon(s string) bool {
+	for i := 1; i < len(s); i++ {
+		if s[i] == ':' && s[i-1] >= '0' && s[i-1] <= '9' {
+			return true
+		}
+	}
+	return false
 }
 
 // SanitizeFilename produces a safe filename without path traversal components.
